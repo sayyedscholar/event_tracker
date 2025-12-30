@@ -156,23 +156,20 @@ class _EventFormPageState extends State<EventFormPage> {
         'backgroundImageUrl': _backgroundImageUrl,
         'fontSize': _fontSize,
         'fontWeight': _fontWeight.index,
+        'actualDate': _selectedDate.toIso8601String(),
+        'isCombined': true,
       };
 
       int notificationId;
 
       if (widget.mode == FormMode.create) {
         // For create mode, automatically set since/until dates
-        final sinceDate = _selectedDate;
-        final untilDate = _selectedDate.add(const Duration(days: 1));
-
         final docRef = await FirebaseFirestore.instance
             .collection('users')
             .doc(userId)
             .collection('events')
             .add({
           ...eventData,
-          'sinceDate': sinceDate.toIso8601String(),
-          'untilDate': untilDate.toIso8601String(),
           'isFromCalendar': false,
           'createdAt': FieldValue.serverTimestamp(),
         });
