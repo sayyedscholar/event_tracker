@@ -331,6 +331,10 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
     final fontSize = (eventData['fontSize'] as num?)?.toDouble() ?? defaultFontSize;
     final fontWeightIndex = eventData['fontWeight'] as int? ?? FontWeight.normal.index;
 
+    if (kDebugMode && fontFamily != null && fontFamily != 'Default') {
+      print('DEBUG: Applying font - Family: $fontFamily, Size: $fontSize, Weight: $fontWeightIndex');
+    }
+
     FontWeight fontWeight = FontWeight.values[fontWeightIndex < FontWeight.values.length ? fontWeightIndex : 4];
 
     TextStyle baseStyle = TextStyle(
@@ -343,16 +347,159 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
     if (fontFamily != null && fontFamily != 'Default') {
       try {
         switch (fontFamily) {
-          case 'Pacifico': return GoogleFonts.pacifico(textStyle: baseStyle);
-          case 'Lobster': return GoogleFonts.lobster(textStyle: baseStyle);
-          case 'Dancing Script': return GoogleFonts.dancingScript(textStyle: baseStyle);
-          case 'Permanent Marker': return GoogleFonts.permanentMarker(textStyle: baseStyle);
-          case 'Roboto': return GoogleFonts.roboto(textStyle: baseStyle);
-          case 'Open Sans': return GoogleFonts.openSans(textStyle: baseStyle);
-          case 'Lato': return GoogleFonts.lato(textStyle: baseStyle);
-          case 'Montserrat': return GoogleFonts.montserrat(textStyle: baseStyle);
-          case 'Poppins': return GoogleFonts.poppins(textStyle: baseStyle);
-          default: return baseStyle;
+          case 'Pacifico':
+            if (kDebugMode) print('✓ Applying Pacifico font');
+            return GoogleFonts.pacifico(textStyle: baseStyle);
+          case 'Lobster':
+            if (kDebugMode) print('✓ Applying Lobster font');
+            return GoogleFonts.lobster(textStyle: baseStyle);
+          case 'Dancing Script':
+            if (kDebugMode) print('✓ Applying Dancing Script font');
+            return GoogleFonts.dancingScript(textStyle: baseStyle);
+          case 'Permanent Marker':
+            if (kDebugMode) print('✓ Applying Permanent Marker font');
+            return GoogleFonts.permanentMarker(textStyle: baseStyle);
+          case 'Bonbon':
+            if (kDebugMode) print('✓ Applying Bonbon font');
+            return GoogleFonts.bonbon(textStyle: baseStyle);
+          case 'Caveat':
+            if (kDebugMode) print('✓ Applying Caveat font');
+            return GoogleFonts.caveat(textStyle: baseStyle);
+          case 'Great Vibes':
+            if (kDebugMode) print('✓ Applying Great Vibes font');
+            return GoogleFonts.greatVibes(textStyle: baseStyle);
+          case 'Playfair Display':
+            if (kDebugMode) print('✓ Applying Playfair Display font');
+            return GoogleFonts.playfairDisplay(textStyle: baseStyle);
+          case 'Indie Flower':
+            if (kDebugMode) print('✓ Applying Indie Flower font');
+            return GoogleFonts.indieFlower(textStyle: baseStyle);
+          case 'Fredoka One':
+            if (kDebugMode) print('✓ Applying Fredoka One font');
+            return GoogleFonts.fredoka(textStyle: baseStyle);
+          case 'Honk':
+            if (kDebugMode) print('✓ Applying Honk font');
+            return GoogleFonts.honk(textStyle: baseStyle);
+          case 'Roboto':
+            if (kDebugMode) print('✓ Applying Roboto font');
+            return GoogleFonts.roboto(textStyle: baseStyle);
+          case 'Open Sans':
+            if (kDebugMode) print('✓ Applying Open Sans font');
+            return GoogleFonts.openSans(textStyle: baseStyle);
+          case 'Lato':
+            if (kDebugMode) print('✓ Applying Lato font');
+            return GoogleFonts.lato(textStyle: baseStyle);
+          case 'Raleway':
+            if (kDebugMode) print('✓ Applying Raleway font');
+            return GoogleFonts.raleway(textStyle: baseStyle);
+          case 'Montserrat':
+            if (kDebugMode) print('✓ Applying Montserrat font');
+            return GoogleFonts.montserrat(textStyle: baseStyle);
+          case 'Poppins':
+            if (kDebugMode) print('✓ Applying Poppins font');
+            return GoogleFonts.poppins(textStyle: baseStyle);
+          case 'Ubuntu':
+            if (kDebugMode) print('✓ Applying Ubuntu font');
+            return GoogleFonts.ubuntu(textStyle: baseStyle);
+          case 'Quicksand':
+            if (kDebugMode) print('✓ Applying Quicksand font');
+            return GoogleFonts.quicksand(textStyle: baseStyle);
+          case 'Oswald':
+            if (kDebugMode) print('✓ Applying Oswald font');
+            return GoogleFonts.oswald(textStyle: baseStyle);
+          case 'Bebas Neue':
+            if (kDebugMode) print('✓ Applying Bebas Neue font');
+            return GoogleFonts.bebasNeue(textStyle: baseStyle);
+          case 'Bitter':
+            if (kDebugMode) print('✓ Applying Bitter font');
+            return GoogleFonts.bitter(textStyle: baseStyle);
+          case 'Cormorant Garamond':
+            if (kDebugMode) print('✓ Applying Cormorant Garamond font');
+            return GoogleFonts.cormorantGaramond(textStyle: baseStyle);
+          case 'EB Garamond':
+            if (kDebugMode) print('✓ Applying EB Garamond font');
+            return GoogleFonts.ebGaramond(textStyle: baseStyle);
+          case 'Cinzel':
+            if (kDebugMode) print('✓ Applying Cinzel font');
+            return GoogleFonts.cinzel(textStyle: baseStyle);
+          case 'Righteous':
+            if (kDebugMode) print('✓ Applying Righteous font');
+            return GoogleFonts.righteous(textStyle: baseStyle);
+          case 'Bangers':
+            if (kDebugMode) print('✓ Applying Bangers font');
+            return GoogleFonts.bangers(textStyle: baseStyle);
+          case 'Fredoka':
+            if (kDebugMode) print('✓ Applying Fredoka font');
+            return GoogleFonts.fredoka(textStyle: baseStyle);
+          case 'Varela Round':
+            if (kDebugMode) print('✓ Applying Varela Round font');
+            return GoogleFonts.varelaRound(textStyle: baseStyle);
+          case 'Allura':
+            if (kDebugMode) print('✓ Applying Allura font');
+            return GoogleFonts.allura(textStyle: baseStyle);
+          case 'Arizonia':
+            if (kDebugMode) print('✓ Applying Arizonia font');
+            return GoogleFonts.arizonia(textStyle: baseStyle);
+          case 'Cookie':
+            if (kDebugMode) print('✓ Applying Cookie font');
+            return GoogleFonts.cookie(textStyle: baseStyle);
+          case 'Damion':
+            if (kDebugMode) print('✓ Applying Damion font');
+            return GoogleFonts.damion(textStyle: baseStyle);
+          case 'Satisfy':
+            if (kDebugMode) print('✓ Applying Satisfy font');
+            return GoogleFonts.satisfy(textStyle: baseStyle);
+          case 'Parisienne':
+            if (kDebugMode) print('✓ Applying Parisienne font');
+            return GoogleFonts.parisienne(textStyle: baseStyle);
+          case 'Tangerine':
+            if (kDebugMode) print('✓ Applying Tangerine font');
+            return GoogleFonts.tangerine(textStyle: baseStyle);
+          case 'Gloria Hallelujah':
+            if (kDebugMode) print('✓ Applying Gloria Hallelujah font');
+            return GoogleFonts.gloriaHallelujah(textStyle: baseStyle);
+          case 'Handlee':
+            if (kDebugMode) print('✓ Applying Handlee font');
+            return GoogleFonts.handlee(textStyle: baseStyle);
+          case 'Chewy':
+            if (kDebugMode) print('✓ Applying Chewy font');
+            return GoogleFonts.chewy(textStyle: baseStyle);
+          case 'Comfortaa':
+            if (kDebugMode) print('✓ Applying Comfortaa font');
+            return GoogleFonts.comfortaa(textStyle: baseStyle);
+          case 'Baloo 2':
+            if (kDebugMode) print('✓ Applying Baloo 2 font');
+            return GoogleFonts.baloo2(textStyle: baseStyle);
+          case 'Exo':
+            if (kDebugMode) print('✓ Applying Exo font');
+            return GoogleFonts.exo(textStyle: baseStyle);
+          case 'Space Mono':
+            if (kDebugMode) print('✓ Applying Space Mono font');
+            return GoogleFonts.spaceMono(textStyle: baseStyle);
+          case 'Inconsolata':
+            if (kDebugMode) print('✓ Applying Inconsolata font');
+            return GoogleFonts.inconsolata(textStyle: baseStyle);
+          case 'DM Sans':
+            if (kDebugMode) print('✓ Applying DM Sans font');
+            return GoogleFonts.dmSans(textStyle: baseStyle);
+          case 'Inter':
+            if (kDebugMode) print('✓ Applying Inter font');
+            return GoogleFonts.inter(textStyle: baseStyle);
+          case 'IBM Plex Sans':
+            if (kDebugMode) print('✓ Applying IBM Plex Sans font');
+            return GoogleFonts.ibmPlexSans(textStyle: baseStyle);
+          case 'Garamond':
+            if (kDebugMode) print('✓ Applying Garamond font');
+            return GoogleFonts.crimsonText(textStyle: baseStyle);
+          case 'Lora':
+            if (kDebugMode) print('✓ Applying Lora font');
+            return GoogleFonts.lora(textStyle: baseStyle);
+          case 'Merriweather':
+            if (kDebugMode) print('✓ Applying Merriweather font');
+            return GoogleFonts.merriweather(textStyle: baseStyle);
+          default:
+            if (kDebugMode) print('Font family not recognized: $fontFamily');
+            return baseStyle;
         }
       } catch (e) {
         if (kDebugMode) print('Font loading error: $e');
