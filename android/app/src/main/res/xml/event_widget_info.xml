@@ -6,4 +6,5 @@
     android:initialLayout="@layout/event_widget"
     android:resizeMode="horizontal|vertical"
     android:widgetCategory="home_screen"
+    android:configure="com.example.event_tracker.WidgetConfigActivity"
     android:description="@string/widget_description" />

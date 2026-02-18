@@ -29,7 +29,6 @@ class EventWidgetCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Priority: Provider -> URL -> Null
     final bool hasBackground =
         backgroundImageProvider != null || backgroundImageUrl != null;
     final textColor = hasBackground ? Colors.white : Colors.black;
@@ -45,92 +44,94 @@ class EventWidgetCard extends StatelessWidget {
       textDirection: ui.TextDirection.ltr,
       child: Material(
         color: Colors.transparent,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: Container(
-            color: backgroundColor,
-            child: Stack(
-              children: [
-                if (image != null)
-                  Positioned.fill(
-                    child: Image(
-                      image: image,
-                      fit: BoxFit.cover,
-                      frameBuilder:
-                          (context, child, frame, wasSynchronouslyLoaded) {
-                        if (wasSynchronouslyLoaded) return child;
-                        return AnimatedOpacity(
-                          opacity: frame == null ? 0 : 1,
-                          duration: const Duration(milliseconds: 300),
-                          curve: Curves.easeOut,
-                          child: child,
-                        );
-                      },
-                      errorBuilder: (context, error, stackTrace) {
-                        return Container(color: backgroundColor);
-                      },
-                    ),
-                  ),
-                if (hasBackground)
-                  Positioned.fill(
-                    child: Container(
-                      color: Colors.black.withValues(alpha: 0.4),
-                    ),
-                  ),
-                Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: FontUtils.getPreviewCardStyle(
-                          fontFamily,
-                          fontSize: fontSize,
-                          fontWeight: FontWeight.bold,
-                          textColor: textColor,
-                          withShadow: hasBackground,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        DateFormat('dd-MM-yyyy').format(date),
-                        style: TextStyle(
-                          fontSize: 12,
-                          color:
-                              hasBackground ? Colors.white70 : Colors.black87,
-                          shadows: hasBackground
-                              ? [
-                                  const Shadow(
-                                      offset: Offset(1, 1),
-                                      blurRadius: 2,
-                                      color: Colors.black)
-                                ]
-                              : null,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        timeInfo,
-                        maxLines: 2,
-                        softWrap: true,
-                        overflow: TextOverflow.ellipsis,
-                        style: FontUtils.getPreviewCardStyle(
-                          fontFamily,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w500,
-                          textColor: textColor,
-                          withShadow: hasBackground,
-                        ),
-                      ),
-                    ],
+        child: Container(
+          width: 400,
+          height: 200,
+          color: backgroundColor,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              if (image != null)
+                Positioned.fill(
+                  child: Image(
+                    image: image,
+                    fit: BoxFit.cover,
+                    errorBuilder: (context, error, stackTrace) {
+                      return Container(color: backgroundColor);
+                    },
                   ),
                 ),
-              ],
-            ),
+              if (hasBackground)
+                Positioned.fill(
+                  child: Container(
+                    color: Colors.black.withValues(alpha: 0.4),
+                  ),
+                ),
+              // Main content container
+              Positioned.fill(
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16.0),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 1,
+                          textAlign: TextAlign.center,
+                          overflow: TextOverflow.ellipsis,
+                          style: FontUtils.getPreviewCardStyle(
+                            fontFamily,
+                            fontSize: fontSize.clamp(16.0, 24.0), 
+                            fontWeight: FontWeight.bold,
+                            textColor: textColor,
+                            withShadow: hasBackground,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          DateFormat('dd-MM-yyyy').format(date),
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: hasBackground ? Colors.white70 : Colors.black87,
+                            shadows: hasBackground
+                                ? [const Shadow(offset: Offset(1, 1), blurRadius: 2, color: Colors.black)]
+                                : null,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        // Separator line
+                        Container(
+                          width: 60,
+                          height: 1.5,
+                          decoration: BoxDecoration(
+                            color: hasBackground ? Colors.white38 : Colors.black26,
+                            borderRadius: BorderRadius.circular(1),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          timeInfo,
+                          maxLines: 2,
+                          textAlign: TextAlign.center,
+                          overflow: TextOverflow.ellipsis,
+                          style: FontUtils.getPreviewCardStyle(
+                            fontFamily,
+                            fontSize: (fontSize * 0.85).clamp(12.0, 18.0),
+                            fontWeight: FontWeight.w600,
+                            textColor: textColor,
+                            withShadow: hasBackground,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
