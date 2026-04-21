@@ -1,11 +1,7 @@
-import 'dart:async';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:home_widget/home_widget.dart';
-import 'package:google_fonts/google_fonts.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import '../utils/date_utils.dart';
-import '../widgets/event_widget_card.dart';
+import '../utils/image_cache_service.dart';
 
 class WidgetRenderer {
   static Future<void> renderAndSaveWidget(
@@ -28,9 +24,6 @@ class WidgetRenderer {
         colorValue = int.tryParse(rawColor.replaceFirst('#', ''), radix: 16) ?? 0xFF2196F3;
       }
       
-      final selectedFontFamily = eventData['selectedFontFamily'] as String? ?? 'Default';
-      final fontSize = (eventData['fontSize'] as num?)?.toDouble() ?? 22.0;
-      final fontWeightIndex = eventData['fontWeight'] as int? ?? 4;
       final backgroundImageUrl = eventData['backgroundImageUrl'] as String?;
 
       String timeInfo = '';
@@ -44,59 +37,51 @@ class WidgetRenderer {
       }
 
       final suffix = eventId != null ? '_$eventId' : '';
+      
+      // Save text data for Android to display
       await HomeWidget.saveWidgetData<String>('event_title$suffix', title);
       await HomeWidget.saveWidgetData<String>('event_time$suffix', timeInfo);
-      
       final hexColor = '#${colorValue.toRadixString(16).padLeft(8, '0')}';
       await HomeWidget.saveWidgetData<String>('event_color$suffix', hexColor);
 
+      // Cache the background image (both HTTP URLs and local gallery files)
       final finalBgUrl = globalBackgroundImageUrl ?? backgroundImageUrl;
-      ImageProvider? bgImageProvider;
+      String? localImagePath;
 
       if (finalBgUrl != null && finalBgUrl.isNotEmpty) {
-        if (finalBgUrl.startsWith('http')) {
-          try {
-            // ROBUST: Force download and wait for cache
-            final file = await DefaultCacheManager().getSingleFile(finalBgUrl);
-            bgImageProvider = FileImage(file);
-          } catch (_) {}
-        } else if (File(finalBgUrl).existsSync()) {
-          bgImageProvider = FileImage(File(finalBgUrl));
+        // Use cacheImage for all images - it handles both HTTP and local files
+        localImagePath = await ImageCacheService().cacheImage(
+          finalBgUrl,
+          eventId ?? 'default',
+        );
+        // Ensure image is fully written to disk
+        if (localImagePath != null) {
+          await Future.delayed(const Duration(milliseconds: 200));
         }
       }
 
-      // Ensure fonts are loaded before render
-      if (selectedFontFamily != 'Default') {
-        try { await GoogleFonts.pendingFonts(); } catch (_) {}
+      // Save the local image path for Android to load
+      await HomeWidget.saveWidgetData<String>('widget_bg_image$suffix', localImagePath ?? '');
+      // Also save original URL as fallback
+      if (finalBgUrl != null && finalBgUrl.isNotEmpty) {
+        await HomeWidget.saveWidgetData<String>('widget_image_url$suffix', finalBgUrl);
       }
-
-      // DELAYED RENDER: Give the system a moment to settle
-      await Future.delayed(const Duration(milliseconds: 500));
-
-      final renderPath = await HomeWidget.renderFlutterWidget(
-        SizedBox(
-          width: 400, height: 200,
-          child: EventWidgetCard(
-            title: title,
-            date: date ?? DateTime.now(),
-            timeInfo: timeInfo,
-            backgroundColor: Color(colorValue),
-            backgroundImageUrl: finalBgUrl,
-            backgroundImageProvider: bgImageProvider,
-            fontFamily: selectedFontFamily,
-            fontSize: fontSize,
-            fontWeight: FontWeight.values[fontWeightIndex.clamp(0, 8)],
-          ),
-        ),
-        key: 'widget_image$suffix',
-        logicalSize: const Size(400, 200),
-        pixelRatio: 2.0,
-      );
-
-      if (renderPath != null) {
-        await HomeWidget.saveWidgetData<String>('widget_image$suffix', renderPath);
-        await HomeWidget.updateWidget(androidName: 'EventWidgetProvider');
+      
+      // Clear any old Flutter-rendered widget images to prevent text duplication
+      // Old images have text baked in which would cause double text with native text views
+      await HomeWidget.saveWidgetData<String>('widget_image$suffix', '');
+      await HomeWidget.saveWidgetData<String>('widget_image_path$suffix', '');
+      
+      // Also clear any old metadata that might reference rendered images
+      if (eventId != null) {
+        await HomeWidget.saveWidgetData<String>('rendered_widget_$eventId', '');
       }
-    } catch (_) {}
+      
+      debugPrint('Widget saved: eventId=$eventId, title=$title, image=$localImagePath');
+      
+      await HomeWidget.updateWidget(androidName: 'EventWidgetProvider');
+    } catch (e) {
+      debugPrint('Widget render error: $e');
+    }
   }
 }

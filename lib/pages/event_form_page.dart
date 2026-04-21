@@ -8,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:home_widget/home_widget.dart';
 
 import '../constants.dart';
+import '../services/picsum_gallery_service.dart';
 import '../utils/font_utils.dart';
 import '../utils/notification_service.dart';
 import '../utils/widget_renderer.dart';
@@ -54,6 +55,12 @@ class _EventFormPageState extends State<EventFormPage> {
   File? _localImageFile;
   final ImagePicker _picker = ImagePicker();
 
+  List<PicsumImage> _galleryImages = [];
+  bool _isLoadingGallery = true;
+  String? _galleryError;
+  int _galleryPage = 1;
+  int _galleryLimit = 20;
+
   @override
   void initState() {
     super.initState();
@@ -62,6 +69,52 @@ class _EventFormPageState extends State<EventFormPage> {
     } else {
       _initializeEditMode();
     }
+    _loadGalleryImages();
+  }
+
+  Future<void> _loadGalleryImages() async {
+    setState(() => _isLoadingGallery = true);
+    try {
+      final images = await PicsumGalleryService.fetchImages(page: _galleryPage, limit: _galleryLimit);
+      if (mounted) {
+        setState(() {
+          _galleryImages = images;
+          _isLoadingGallery = false;
+          _galleryError = null;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _galleryError = e.toString();
+          _isLoadingGallery = false;
+        });
+      }
+    }
+  }
+
+  void _nextPage() {
+    setState(() {
+      _galleryPage++;
+    });
+    _loadGalleryImages();
+  }
+
+  void _prevPage() {
+    if (_galleryPage > 1) {
+      setState(() {
+        _galleryPage--;
+      });
+      _loadGalleryImages();
+    }
+  }
+
+  void _setLimit(int limit) {
+    setState(() {
+      _galleryLimit = limit;
+      _galleryPage = 1;
+    });
+    _loadGalleryImages();
   }
 
   void _initializeCreateMode() {
@@ -212,6 +265,26 @@ class _EventFormPageState extends State<EventFormPage> {
         scheduledDate: scheduledDate,
       );
 
+      // Update widget data so existing widgets show new image/color
+      final widgetEventData = {
+        'title': _titleController.text,
+        'date': _selectedDate.toIso8601String(),
+        'backgroundColor': _selectedColor.toARGB32(),
+        'backgroundImageUrl': _backgroundImageUrl ?? _imageUrlController.text,
+        'isCombined': true,
+        'fontFamily': _selectedFontFamily,
+        'fontSize': _fontSize,
+        'fontWeight': _fontWeight.index,
+      };
+      
+      await WidgetRenderer.renderAndSaveWidget(
+        context,
+        widgetEventData,
+        eventId: docRef.id,
+        globalBackgroundImageUrl: _backgroundImageUrl ?? _imageUrlController.text,
+        clearCache: true,
+      );
+
       widget.onEventSaved();
       if (mounted) Navigator.pop(context);
     } catch (e) {
@@ -224,15 +297,17 @@ class _EventFormPageState extends State<EventFormPage> {
   @override
   Widget build(BuildContext context) {
     ImageProvider? previewImage;
+    final String? imageUrl = _imageUrlController.text.isNotEmpty ? _imageUrlController.text : _backgroundImageUrl;
+    
     if (_localImageFile != null) {
       previewImage = FileImage(_localImageFile!);
-    } else if (_imageUrlController.text.isNotEmpty) {
-      previewImage = NetworkImage(_imageUrlController.text);
-    } else if (_backgroundImageUrl != null) {
-      if (_backgroundImageUrl!.startsWith('http')) {
-        previewImage = NetworkImage(_backgroundImageUrl!);
-      } else if (_backgroundImageUrl!.startsWith('data:')) {
-        previewImage = MemoryImage(base64Decode(_backgroundImageUrl!.split(',').last));
+    } else if (imageUrl != null && imageUrl.isNotEmpty) {
+      if (imageUrl.startsWith('http')) {
+        previewImage = NetworkImage(imageUrl);
+      } else if (imageUrl.startsWith('data:')) {
+        previewImage = MemoryImage(base64Decode(imageUrl.split(',').last));
+      } else if (File(imageUrl).existsSync()) {
+        previewImage = FileImage(File(imageUrl));
       }
     }
 
@@ -364,9 +439,90 @@ class _EventFormPageState extends State<EventFormPage> {
               decoration: const InputDecoration(labelText: 'Custom Background Image URL', hintText: 'https://...', border: OutlineInputBorder(), suffixIcon: Icon(Icons.image_search)),
               onChanged: (_) => setState(() {}),
             ),
-            const SizedBox(height: 32),
-            if (widget.mode == FormMode.edit)
-              SizedBox(width: double.infinity, height: 50, child: ElevatedButton.icon(onPressed: () => _pinToWidget(), icon: const Icon(Icons.push_pin), label: const Text('Pin to Home Screen'))),
+            const SizedBox(height: 16),
+            
+            // Online Image Gallery - Dynamic from API
+            const Text('Image Gallery', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            if (_isLoadingGallery)
+              const SizedBox(
+                height: 120,
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_galleryError != null)
+              SizedBox(
+                height: 120,
+                child: ListView.builder(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: AppConstants.sampleBackgrounds.length,
+                  itemBuilder: (context, index) {
+                    final url = AppConstants.sampleBackgrounds[index];
+                    final isSelected = _imageUrlController.text == url;
+                    return _buildGalleryItem(url, isSelected);
+                  },
+                ),
+              )
+            else
+              SizedBox(
+                height: 120,
+                child: ListView.builder(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _galleryImages.length,
+                  itemBuilder: (context, index) {
+                    final image = _galleryImages[index];
+                    final url = image.getThumbnailUrl(width: 400, height: 600);
+                    final isSelected = _imageUrlController.text == url;
+                    return _buildGalleryItem(url, isSelected, author: image.author);
+                  },
+                ),
+              ),
+            const SizedBox(height: 8),
+            // Pagination Controls
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                IconButton(
+                  onPressed: _galleryPage > 1 ? _prevPage : null,
+                  icon: const Icon(Icons.chevron_left),
+                ),
+                // Page number input field
+                SizedBox(
+                  width: 60,
+                  child: TextField(
+                    controller: TextEditingController(text: _galleryPage.toString()),
+                    keyboardType: TextInputType.number,
+                    textAlign: TextAlign.center,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                      border: OutlineInputBorder(),
+                    ),
+                    onSubmitted: (value) {
+                      final page = int.tryParse(value);
+                      if (page != null && page > 0) {
+                        setState(() => _galleryPage = page);
+                        _loadGalleryImages();
+                      }
+                    },
+                  ),
+                ),
+                IconButton(
+                  onPressed: _nextPage,
+                  icon: const Icon(Icons.chevron_right),
+                ),
+                const SizedBox(width: 16),
+                DropdownButton<int>(
+                  value: _galleryLimit,
+                  items: [10, 20, 50, 100].map((limit) => DropdownMenuItem(
+                    value: limit,
+                    child: Text('$limit per page'),
+                  )).toList(),
+                  onChanged: (value) {
+                    if (value != null) _setLimit(value);
+                  },
+                ),
+              ],
+            ),
             const SizedBox(height: 40),
           ],
         ),
@@ -374,38 +530,233 @@ class _EventFormPageState extends State<EventFormPage> {
     );
   }
 
-  void _showColorPicker() {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Background Color'),
-        content: Wrap(
-          spacing: 12, runSpacing: 12,
-          children: AppConstants.colorOptions.map((color) => GestureDetector(
-            onTap: () { 
-              setState(() => _selectedColor = color); 
-              Navigator.pop(context); 
+  Widget _buildGalleryItem(String url, bool isSelected, {String? author}) {
+    return GestureDetector(
+      onTap: () {
+        setState(() {
+          _imageUrlController.text = url;
+          _backgroundImageUrl = url;
+          _localImageFile = null;
+        });
+      },
+      child: Container(
+        width: 100,
+        margin: const EdgeInsets.only(right: 8),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: isSelected ? Colors.blue : Colors.grey.shade300,
+            width: isSelected ? 3 : 1,
+          ),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: Image.network(
+            url,
+            fit: BoxFit.cover,
+            loadingBuilder: (context, child, progress) {
+              if (progress == null) return child;
+              return Container(
+                color: Colors.grey.shade200,
+                child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+              );
             },
-            child: Container(width: 45, height: 45, decoration: BoxDecoration(color: color, shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 2))),
-          )).toList(),
+            errorBuilder: (context, error, stackTrace) {
+              return Container(
+                color: Colors.grey.shade200,
+                child: const Icon(Icons.broken_image, color: Colors.grey),
+              );
+            },
+          ),
         ),
       ),
     );
   }
 
-  Future<void> _pinToWidget() async {
-    final eventData = {
-      'title': _titleController.text,
-      'date': _selectedDate.toIso8601String(),
-      'backgroundColor': _selectedColor.value,
-      'backgroundImageUrl': _imageUrlController.text.isNotEmpty ? _imageUrlController.text : _backgroundImageUrl,
-      'selectedFontFamily': _selectedFontFamily,
-      'fontSize': _fontSize,
-      'fontWeight': _fontWeight.index,
-      'isCombined': true,
-    };
-    await HomeWidget.saveWidgetData<String>('last_requested_event_id', widget.eventId);
-    await HomeWidget.requestPinWidget(androidName: 'EventWidgetProvider');
-    await WidgetRenderer.renderAndSaveWidget(context, eventData, eventId: widget.eventId);
+  void _showColorPicker() {
+    HSVColor hsvColor = HSVColor.fromColor(_selectedColor);
+    final hexController = TextEditingController(
+      text: '#${_selectedColor.value.toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}',
+    );
+    
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            title: const Text('Choose Background Color'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Color preview
+                  Container(
+                    width: double.infinity,
+                    height: 60,
+                    decoration: BoxDecoration(
+                      color: hsvColor.toColor(),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.grey.shade300),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  
+                  // Hue slider
+                  Row(
+                    children: [
+                      const Text('Hue:', style: TextStyle(fontSize: 12)),
+                      Expanded(
+                        child: Slider(
+                          value: hsvColor.hue,
+                          min: 0,
+                          max: 360,
+                          activeColor: HSVColor.fromAHSV(1, hsvColor.hue, 1, 1).toColor(),
+                          onChanged: (value) {
+                            setDialogState(() {
+                              hsvColor = HSVColor.fromAHSV(1, value, hsvColor.saturation, hsvColor.value);
+                              hexController.text = '#${hsvColor.toColor().value.toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}';
+                            });
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  
+                  // Saturation slider
+                  Row(
+                    children: [
+                      const Text('Sat:', style: TextStyle(fontSize: 12)),
+                      Expanded(
+                        child: Slider(
+                          value: hsvColor.saturation,
+                          min: 0,
+                          max: 1,
+                          onChanged: (value) {
+                            setDialogState(() {
+                              hsvColor = HSVColor.fromAHSV(1, hsvColor.hue, value, hsvColor.value);
+                              hexController.text = '#${hsvColor.toColor().value.toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}';
+                            });
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  
+                  // Brightness/Value slider
+                  Row(
+                    children: [
+                      const Text('Val:', style: TextStyle(fontSize: 12)),
+                      Expanded(
+                        child: Slider(
+                          value: hsvColor.value,
+                          min: 0,
+                          max: 1,
+                          onChanged: (value) {
+                            setDialogState(() {
+                              hsvColor = HSVColor.fromAHSV(1, hsvColor.hue, hsvColor.saturation, value);
+                              hexController.text = '#${hsvColor.toColor().value.toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}';
+                            });
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  
+                  const SizedBox(height: 16),
+                  
+                  // Hex input
+                  TextField(
+                    controller: hexController,
+                    decoration: const InputDecoration(
+                      labelText: 'Hex Color',
+                      hintText: '#FF2196F3',
+                      border: OutlineInputBorder(),
+                      prefixText: '#',
+                    ),
+                    maxLength: 8,
+                    onChanged: (value) {
+                      try {
+                        final cleanValue = value.replaceAll('#', '');
+                        if (cleanValue.length == 6 || cleanValue.length == 8) {
+                          final colorValue = int.parse(cleanValue, radix: 16);
+                          final color = Color(colorValue | 0xFF000000);
+                          setDialogState(() {
+                            hsvColor = HSVColor.fromColor(color);
+                          });
+                        }
+                      } catch (_) {}
+                    },
+                  ),
+                  
+                  const SizedBox(height: 16),
+                  
+                  // Preset colors
+                  const Text('Presets:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      Colors.blue,
+                      Colors.red,
+                      Colors.green,
+                      Colors.orange,
+                      Colors.purple,
+                      Colors.teal,
+                      Colors.pink,
+                      Colors.amber,
+                      Colors.cyan,
+                      Colors.indigo,
+                      Colors.lime,
+                      Colors.deepOrange,
+                      Colors.brown,
+                      Colors.blueGrey,
+                      Colors.black,
+                      Colors.white,
+                    ].map((color) => GestureDetector(
+                      onTap: () {
+                        setDialogState(() {
+                          hsvColor = HSVColor.fromColor(color);
+                          hexController.text = '#${color.value.toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}';
+                        });
+                      },
+                      child: Container(
+                        width: 35,
+                        height: 35,
+                        decoration: BoxDecoration(
+                          color: color,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.grey.shade300, width: 1),
+                        ),
+                      ),
+                    )).toList(),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () {
+                  setState(() {
+                    _selectedColor = hsvColor.toColor();
+                    // Clear background image when selecting solid color
+                    _backgroundImageUrl = null;
+                    _localImageFile = null;
+                    _imageUrlController.clear();
+                  });
+                  Navigator.pop(context);
+                },
+                child: const Text('Apply'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
+
 }

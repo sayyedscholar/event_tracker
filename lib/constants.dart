@@ -14,13 +14,13 @@ class AppConstants {
     Colors.amber,
   ];
 
-  // Sample background images
+  // Fallback background images (used if API fails)
   static const List<String> sampleBackgrounds = [
-    'https://images.unsplash.com/photo-1579546929518-9e396f3cc809?w=400',
-    'https://images.unsplash.com/photo-1557683316-973673baf926?w=400',
-    'https://images.unsplash.com/photo-1558591710-4b4a1ae0f04d?w=400',
-    'https://images.unsplash.com/photo-1534796636912-3b95b3ab5986?w=400',
-    'https://images.unsplash.com/photo-1513002749550-c59d786b8e6c?w=400',
+    'https://picsum.photos/id/102/400/600',
+    'https://picsum.photos/id/103/400/600',
+    'https://picsum.photos/id/104/400/600',
+    'https://picsum.photos/id/107/400/600',
+    'https://picsum.photos/id/108/400/600',
   ];
 
   // Popular Google Fonts (Quick Access)

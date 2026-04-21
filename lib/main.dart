@@ -3,7 +3,6 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:device_calendar/device_calendar.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
@@ -18,6 +17,8 @@ import 'pages/event_form_page.dart';
 import 'utils/date_utils.dart';
 import 'utils/notification_service.dart';
 import 'utils/widget_renderer.dart';
+import 'utils/image_cache_service.dart';
+import 'widgets/event_list_tile.dart';
 
 String? _globalBackgroundImageUrl;
 
@@ -68,6 +69,9 @@ void main() async {
     frequency: const Duration(hours: 3),
     existingWorkPolicy: ExistingWorkPolicy.replace,
   );
+
+  // Initialize image cache service
+  await ImageCacheService().init();
 
   runApp(const EventTrackerApp());
 }
@@ -162,7 +166,6 @@ class EventTrackerHome extends StatefulWidget {
 }
 
 class _EventTrackerHomeState extends State<EventTrackerHome> {
-  final DeviceCalendarPlugin _deviceCalendarPlugin = DeviceCalendarPlugin();
   SortOption _currentSort = SortOption.dateNewest;
   Offset _fabPosition = const Offset(16, 16);
 
@@ -181,6 +184,8 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
     }
     FirebaseFirestore.instance.collection('users').doc(userId).collection('events').snapshots().listen((snapshot) async {
       List<String> allIds = [];
+      List<Map<String, dynamic>> eventsForWidget = [];
+      
       for (var doc in snapshot.docs) {
         final id = doc.id;
         final data = doc.data();
@@ -189,8 +194,44 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
         final String hexColor = '#${colorInt.toRadixString(16).padLeft(8, '0')}';
         await HomeWidget.saveWidgetData<String>('event_title_$id', data['title'] ?? 'Untitled');
         await HomeWidget.saveWidgetData<String>('event_color_$id', hexColor);
+        
+        // Build time info
+        final date = DateTime.parse(data['date']);
+        String timeInfo = '';
+        if (data['isCombined'] == true) {
+          final info = DateUtilsHelper.calculateBirthInfo(date);
+          timeInfo = 'Since: ${info['since']}\nUntil: ${info['until']}';
+        } else {
+          timeInfo = DateUtilsHelper.formatTimeDiff(date);
+        }
+        
+        // Get cached image path if available
+        final bgUrl = data['backgroundImageUrl'] as String?;
+        String? localImagePath;
+        if (bgUrl != null && bgUrl.isNotEmpty) {
+          if (bgUrl.startsWith('http')) {
+            // HTTP image - get from cache
+            localImagePath = await ImageCacheService().getImagePath(bgUrl, id);
+            if (localImagePath == bgUrl) localImagePath = null;
+          } else if (!bgUrl.startsWith('data:')) {
+            // Local gallery image - cache it
+            localImagePath = await ImageCacheService().cacheImage(bgUrl, id);
+          }
+        }
+        
+        eventsForWidget.add({
+          'id': id,
+          'title': data['title'] ?? 'Untitled',
+          'date': DateFormat('dd-MM-yyyy').format(date),
+          'timeInfo': timeInfo,
+          'color': hexColor,
+          'imagePath': localImagePath,
+          'backgroundImageUrl': bgUrl,
+        });
       }
+      
       await HomeWidget.saveWidgetData<String>('all_event_ids', allIds.join(','));
+      await HomeWidget.saveWidgetData<String>('all_events_data', jsonEncode(eventsForWidget));
     });
   }
 
@@ -202,13 +243,6 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
     final snap = await FirebaseFirestore.instance.collection('users').doc(userId).collection('events').orderBy('date', descending: true).limit(1).get();
     if (snap.docs.isNotEmpty && mounted) {
       await WidgetRenderer.renderAndSaveWidget(context, snap.docs.first.data(), eventId: snap.docs.first.id);
-    }
-  }
-
-  Future<void> _importFromCalendar() async {
-    final permissionsGranted = await _deviceCalendarPlugin.requestPermissions();
-    if (permissionsGranted.isSuccess && (permissionsGranted.data ?? false)) {
-      _showMessage('Importing calendar events...');
     }
   }
 
@@ -302,9 +336,8 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
       appBar: AppBar(title: const Text('Event Tracker'), actions: [
         PopupMenuButton<SortOption>(icon: const Icon(Icons.sort), onSelected: (o) => setState(() => _currentSort = o), itemBuilder: (c) => [const PopupMenuItem(value: SortOption.dateNewest, child: Text('Date (Newest)')), const PopupMenuItem(value: SortOption.dateOldest, child: Text('Date (Oldest)')), const PopupMenuItem(value: SortOption.nameAZ, child: Text('Name (A-Z)')), const PopupMenuItem(value: SortOption.nameZA, child: Text('Name (Z-A)'))]),
         IconButton(icon: const Icon(Icons.brightness_4), onPressed: _showThemeSelector),
-        PopupMenuButton(itemBuilder: (c) => [const PopupMenuItem(value: 'import', child: Text('Import Calendar')), const PopupMenuItem(value: 'clear', child: Text('Clear Imported')), const PopupMenuItem(value: 'test', child: Text('Test Notification')), const PopupMenuItem(value: 'out', child: Text('Sign Out'))], onSelected: (v) { 
-          if (v == 'import') { _importFromCalendar(); }
-          else if (v == 'clear') { _clearImported(); }
+        PopupMenuButton(itemBuilder: (c) => [const PopupMenuItem(value: 'clear', child: Text('Clear Imported')), const PopupMenuItem(value: 'test', child: Text('Test Notification')), const PopupMenuItem(value: 'out', child: Text('Sign Out'))], onSelected: (v) { 
+          if (v == 'clear') { _clearImported(); }
           else if (v == 'test') { _testNotification(); }
           else if (v == 'out') { FirebaseAuth.instance.signOut(); } 
         })
@@ -321,6 +354,14 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
               if (docs.isEmpty) {
                 return const Center(child: Text('No events tracked yet.'));
               }
+              
+              // Pre-cache all event images in background
+              final eventsData = docs.map((d) => {
+                ...d.data() as Map<String, dynamic>,
+                'id': d.id,
+              }).toList();
+              ImageCacheService().preCacheEvents(eventsData);
+              
               return ListView.builder(
                 padding: const EdgeInsets.all(8),
                 itemCount: docs.length,
@@ -331,50 +372,18 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
                   final date = DateTime.parse(data['date']);
                   final bgColor = Color(data['backgroundColor'] ?? 0xFF2196F3);
                   
-                  ImageProvider? imageProvider;
-                  if (bgUrl != null) {
-                    if (bgUrl.startsWith('http')) {
-                      final dynamic updatedAt = data['updatedAt'];
-                      final dynamic createdAt = data['createdAt'];
-                      final int version = (updatedAt is Timestamp) 
-                          ? updatedAt.millisecondsSinceEpoch 
-                          : (updatedAt == null 
-                              ? DateTime.now().millisecondsSinceEpoch 
-                              : (createdAt is Timestamp ? createdAt.millisecondsSinceEpoch : 0));
-                      imageProvider = NetworkImage('$bgUrl${bgUrl.contains('?') ? '&' : '?'}v=$version');
-                    } else if (bgUrl.startsWith('data:')) {
-                      imageProvider = MemoryImage(base64Decode(bgUrl.split(',').last));
-                    } else if (File(bgUrl).existsSync()) {
-                      imageProvider = FileImage(File(bgUrl));
-                    }
-                  }
-
-                  return Card(
-                    clipBehavior: Clip.antiAlias,
-                    margin: const EdgeInsets.symmetric(vertical: 6),
-                    child: Container(
-                      height: 120,
-                      decoration: BoxDecoration(
-                        color: bgColor, 
-                        image: imageProvider != null 
-                            ? DecorationImage(
-                                image: imageProvider, 
-                                fit: BoxFit.cover, 
-                                colorFilter: ColorFilter.mode(Colors.black.withOpacity(0.3), BlendMode.darken),
-                              ) 
-                            : null,
-                      ),
-                      child: ListTile(
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                        title: Text(data['title'] ?? '', style: _buildEventTextStyle(data, defaultFontSize: 18, defaultColor: Colors.white)),
-                        subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(DateFormat('dd-MM-yyyy').format(date), style: const TextStyle(color: Colors.white70, fontSize: 12)), if (data['isCombined'] == true) ...[const SizedBox(height: 4), Text('Since: ${DateUtilsHelper.calculateBirthInfo(date)['since']}', style: const TextStyle(color: Colors.greenAccent, fontSize: 13)), Text('Until: ${DateUtilsHelper.calculateBirthInfo(date)['until']}', style: const TextStyle(color: Colors.blueAccent, fontSize: 13))] else ...[Text(DateUtilsHelper.formatTimeDiff(date), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w500))]]),
-                        trailing: PopupMenuButton(icon: const Icon(Icons.more_vert, color: Colors.white), itemBuilder: (c) => [const PopupMenuItem(value: 'edit', child: Text('Edit')), const PopupMenuItem(value: 'del', child: Text('Delete'))], onSelected: (v) async {
-                          if (v == 'edit') { Navigator.push(context, MaterialPageRoute(builder: (c) => EventFormPage(mode: FormMode.edit, eventId: id, eventData: data, generateColor: (s) => Colors.blue, onEventSaved: _updateWidget, globalBackgroundImageUrl: _globalBackgroundImageUrl))); }
-                          else if (v == 'del') { await FirebaseFirestore.instance.collection('users').doc(userId).collection('events').doc(id).delete(); _updateWidget(); }
-                        }),
-                        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (c) => EventFormPage(mode: FormMode.edit, eventId: id, eventData: data, generateColor: (s) => Colors.blue, onEventSaved: _updateWidget, globalBackgroundImageUrl: _globalBackgroundImageUrl))),
-                      ),
-                    ),
+                  return EventListTile(
+                    id: id,
+                    data: data,
+                    bgUrl: bgUrl,
+                    date: date,
+                    bgColor: bgColor,
+                    onEdit: () => Navigator.push(context, MaterialPageRoute(builder: (c) => EventFormPage(mode: FormMode.edit, eventId: id, eventData: data, generateColor: (s) => Colors.blue, onEventSaved: _updateWidget, globalBackgroundImageUrl: _globalBackgroundImageUrl))),
+                    onDelete: () async {
+                      await FirebaseFirestore.instance.collection('users').doc(userId).collection('events').doc(id).delete();
+                      _updateWidget();
+                    },
+                    buildTextStyle: _buildEventTextStyle,
                   );
                 },
               );
