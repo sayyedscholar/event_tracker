@@ -53,73 +53,72 @@ class EventWidgetProvider : AppWidgetProvider() {
                     }
                 }
 
-                var loadedBitmap: android.graphics.Bitmap? = null
                 val suffix = if (eventId != null) "_$eventId" else ""
 
-                // Try to load background image from cached path
-                val bgImagePath = widgetData.getString("widget_bg_image$suffix", null)
-                
-                if (bgImagePath != null && bgImagePath.isNotEmpty()) {
-                    loadedBitmap = loadImage(bgImagePath, this)
-                }
-                
-                // DO NOT fallback to old rendered images - they contain baked-in text
-                // which causes double text rendering. Only use background images.
+                // FIRST: Try to load full rendered widget image (with Google Fonts and overlay)
+                val renderedImagePath = widgetData.getString("widget_image$suffix", null)
+                var fullRenderSuccess = false
 
-                // Get text data, font family, and color
-                val title = widgetData.getString("event_title$suffix", if (eventId == null) "Open App to Select Event" else "Loading...")
-                val time = widgetData.getString("event_time$suffix", "") ?: ""
-                val fontFamily = widgetData.getString("widget_font_family$suffix", "Default")
-                val colorStr = widgetData.getString("event_color$suffix", "#2196F3") ?: "#2196F3"
-                
-                // Calculate text color based on background
-                val hasImage = loadedBitmap != null
-                val bgColor = parseColor(colorStr)
-                val textColor = if (hasImage && loadedBitmap != null) {
-                    // Analyze image brightness to choose text color
-                    val imageLuminance = calculateBitmapLuminance(loadedBitmap)
-                    val color = if (imageLuminance > 0.5) Color.BLACK else Color.WHITE
-                    color
-                } else {
-                    // On solid color, use adaptive contrast
-                    val calculatedColor = getContrastTextColor(bgColor)
-                    calculatedColor
-                }
-                
-                // Set text with adaptive color
-                setTextViewText(R.id.event_title, title)
-                setTextViewText(R.id.event_time, time)
-                setTextColor(R.id.event_title, textColor)
-                setTextColor(R.id.event_time, textColor)
-                setViewVisibility(R.id.event_title, View.VISIBLE)
-                setViewVisibility(R.id.event_time, if (time.isNotEmpty()) View.VISIBLE else View.GONE)
-                
-                // Apply font family if not default
-                if (fontFamily != null && fontFamily != "Default") {
-                    try {
-                        when (fontFamily.lowercase()) {
-                            "serif", "times" -> {
-                                setInt(R.id.event_title, "setTypeface", android.graphics.Typeface.SERIF.style)
-                                setInt(R.id.event_time, "setTypeface", android.graphics.Typeface.SERIF.style)
-                            }
-                            "monospace", "courier" -> {
-                                setInt(R.id.event_title, "setTypeface", android.graphics.Typeface.MONOSPACE.style)
-                                setInt(R.id.event_time, "setTypeface", android.graphics.Typeface.MONOSPACE.style)
-                            }
-                        }
-                    } catch (e: Exception) {
-                        // Font not supported, use default
+                // BUG FIX: same staleness check as WidgetConfigActivity.selectEvent —
+                // don't trust a cached render older than the event's last update.
+                val eventUpdatedAt = widgetData.getString("event_updated_at$suffix", null)?.toLongOrNull() ?: -1L
+                val renderedVersion = widgetData.getString("widget_image_version$suffix", null)?.toLongOrNull() ?: -1L
+                val isStale = eventUpdatedAt >= 0 && renderedVersion in 0 until eventUpdatedAt
+
+                if (renderedImagePath != null && renderedImagePath.isNotEmpty() && !isStale) {
+                    val renderedBitmap = loadImage(renderedImagePath, this)
+                    if (renderedBitmap != null) {
+                        // Full widget rendered from Flutter successfully
+                        setViewVisibility(R.id.event_title, View.GONE)
+                        setViewVisibility(R.id.event_time, View.GONE)
+                        setInt(R.id.widget_container, "setBackgroundColor", Color.TRANSPARENT)
+                        fullRenderSuccess = true
                     }
                 }
 
-                if (!hasImage) {
-                    // No background image - show solid color background
+                if (!fullRenderSuccess) {
+                    // FALLBACK: Use native rendering if full Flutter render is missing
+                    var loadedBitmap: android.graphics.Bitmap? = null
+
+                    // Try to load background image from cached path
+                    val bgImagePath = widgetData.getString("widget_bg_image$suffix", null)
+                    
+                    if (bgImagePath != null && bgImagePath.isNotEmpty()) {
+                        loadedBitmap = loadImage(bgImagePath, this)
+                    }
+                    
+                    // Get text data, font family, and color
+                    val title = widgetData.getString("event_title$suffix", if (eventId == null) "Open App to Select Event" else "Loading...")
+                    val time = widgetData.getString("event_time$suffix", "") ?: ""
+                    val colorStr = widgetData.getString("event_color$suffix", "#2196F3") ?: "#2196F3"
+                    val fontColorStr = widgetData.getString("event_font_color$suffix", null)
+                    
+                    // Calculate text color based on background
+                    val hasImage = loadedBitmap != null
                     val bgColor = parseColor(colorStr)
-                    setInt(R.id.widget_container, "setBackgroundColor", bgColor)
-                    setViewVisibility(R.id.widget_image, View.GONE)
-                } else {
-                    // Background image loaded - make container transparent
-                    setInt(R.id.widget_container, "setBackgroundColor", Color.TRANSPARENT)
+                    val textColor = if (fontColorStr != null) {
+                        parseColor(fontColorStr)
+                    } else if (hasImage && loadedBitmap != null) {
+                        val imageLuminance = calculateBitmapLuminance(loadedBitmap)
+                        if (imageLuminance > 0.5) Color.BLACK else Color.WHITE
+                    } else {
+                        getContrastTextColor(bgColor)
+                    }
+                    
+                    setTextViewText(R.id.event_title, title)
+                    setTextViewText(R.id.event_time, time)
+                    setTextColor(R.id.event_title, textColor)
+                    setTextColor(R.id.event_time, textColor)
+                    setViewVisibility(R.id.event_title, View.VISIBLE)
+                    setViewVisibility(R.id.event_time, if (time.isNotEmpty()) View.VISIBLE else View.GONE)
+                    
+                    if (!hasImage) {
+                        val bgColor = parseColor(colorStr)
+                        setInt(R.id.widget_container, "setBackgroundColor", bgColor)
+                        setViewVisibility(R.id.widget_image, View.GONE)
+                    } else {
+                        setInt(R.id.widget_container, "setBackgroundColor", Color.TRANSPARENT)
+                    }
                 }
 
                 val intent = Intent(context, MainActivity::class.java).apply {

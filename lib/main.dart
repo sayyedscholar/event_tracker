@@ -1,5 +1,4 @@
-﻿// ignore_for_file: deprecated_member_use
-
+﻿import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -20,17 +19,19 @@ import 'utils/widget_renderer.dart';
 import 'utils/image_cache_service.dart';
 import 'widgets/event_list_tile.dart';
 
-String? _globalBackgroundImageUrl;
-
 @pragma('vm:entry-point')
 void callbackDispatcher() {
   Workmanager().executeTask((task, inputData) async {
     try {
+      WidgetsFlutterBinding.ensureInitialized();
       await Firebase.initializeApp();
       final userId = FirebaseAuth.instance.currentUser?.uid;
       if (userId == null) {
         return true;
       }
+
+      final notificationService = NotificationService();
+      await notificationService.init();
 
       final snapshot = await FirebaseFirestore.instance
           .collection('users')
@@ -38,12 +39,39 @@ void callbackDispatcher() {
           .collection('events')
           .get();
 
-      final existingCsv = await HomeWidget.getWidgetData<String>('pinned_event_ids', defaultValue: '') ?? '';
+      final existingCsv = await HomeWidget.getWidgetData<String>('pinned_event_ids') ?? '';
       final pinnedIds = existingCsv.split(',').where((e) => e.isNotEmpty).toSet();
 
       for (var doc in snapshot.docs) {
+        final data = doc.data();
+
         if (pinnedIds.contains(doc.id)) {
-          await WidgetRenderer.renderAndSaveWidget(null, doc.data(), eventId: doc.id);
+          await WidgetRenderer.renderAndSaveWidget(data, eventId: doc.id);
+        }
+
+        // BUG FIX: notifications only ever got scheduled once, on save
+        // (event_form_page.dart), for whichever occurrence was next at that
+        // moment. Once that one alarm fired (or the date passed), nothing
+        // ever scheduled the *next* year's occurrence — reminders silently
+        // stopped after the first year. This periodic task (runs every 3
+        // hours) now recomputes and reschedules every event's next
+        // occurrence each time it runs, so a fired/passed reminder always
+        // gets a fresh one queued up for next year automatically.
+        final dateStr = data['date'] as String?;
+        if (dateStr != null) {
+          try {
+            final eventDate = DateTime.parse(dateStr);
+            final title = data['title'] as String? ?? 'Event';
+            final nextOccurrence = DateUtilsHelper.nextAnnualOccurrence(eventDate);
+            await notificationService.scheduleNotification(
+              id: doc.id.hashCode,
+              title: 'Event Reminder',
+              body: 'Today is $title!',
+              scheduledDate: nextOccurrence,
+            );
+          } catch (e) {
+            debugPrint('Failed to reschedule notification for ${doc.id}: $e');
+          }
         }
       }
       return true;
@@ -72,6 +100,10 @@ void main() async {
 
   // Initialize image cache service
   await ImageCacheService().init();
+  // BUG FIX / CLEANUP: clearOldCache() existed but was never called from
+  // anywhere — dead code, cache grew unbounded forever. Run it once at
+  // startup (cheap, only touches entries older than 30 days).
+  ImageCacheService().clearOldCache();
 
   runApp(const EventTrackerApp());
 }
@@ -112,12 +144,20 @@ class _EventTrackerAppState extends State<EventTrackerApp> {
     return MaterialApp(
       title: 'Event Tracker',
       themeMode: _themeMode,
-      theme: ThemeData(primarySwatch: Colors.blue, useMaterial3: true, brightness: Brightness.light),
-      darkTheme: ThemeData(primarySwatch: Colors.blue, useMaterial3: true, brightness: Brightness.dark),
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue, brightness: Brightness.light),
+        useMaterial3: true,
+      ),
+      darkTheme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue, brightness: Brightness.dark),
+        useMaterial3: true,
+      ),
       home: _EventTrackerAppHome(onThemeChanged: _setThemeMode),
     );
   }
 }
+
+final GoogleSignIn _googleSignIn = GoogleSignIn();
 
 class LoginScreen extends StatelessWidget {
   const LoginScreen({super.key});
@@ -136,8 +176,8 @@ class LoginScreen extends StatelessWidget {
               const SizedBox(height: 48),
               ElevatedButton.icon(
                 onPressed: () async {
-                  await GoogleSignIn().signOut();
-                  final googleUser = await GoogleSignIn().signIn();
+                  await _googleSignIn.signOut();
+                  final googleUser = await _googleSignIn.signIn();
                   if (googleUser == null) {
                     return;
                   }
@@ -168,6 +208,13 @@ class EventTrackerHome extends StatefulWidget {
 class _EventTrackerHomeState extends State<EventTrackerHome> {
   SortOption _currentSort = SortOption.dateNewest;
   Offset _fabPosition = const Offset(16, 16);
+  StreamSubscription? _eventsSubscription;
+  late Stream<QuerySnapshot> _eventsStream;
+  // BUG FIX: this used to be a top-level `String? _globalBackgroundImageUrl`
+  // that nothing ever assigned — always null, dead plumbing. Now a real
+  // instance field, updated in _onEventSaved whenever an event is saved with
+  // a background image, so new events prefill with the last one used.
+  String? _globalBackgroundImageUrl;
 
   @override
   void initState() {
@@ -175,6 +222,19 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
     HomeWidget.setAppGroupId('group.event_tracker');
     _updateWidget();
     _setupEventSync();
+    
+    final userId = FirebaseAuth.instance.currentUser?.uid;
+    _eventsStream = FirebaseFirestore.instance
+        .collection('users')
+        .doc(userId)
+        .collection('events')
+        .snapshots();
+  }
+
+  @override
+  void dispose() {
+    _eventsSubscription?.cancel();
+    super.dispose();
   }
 
   void _setupEventSync() {
@@ -182,21 +242,45 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
     if (userId == null) {
       return;
     }
-    FirebaseFirestore.instance.collection('users').doc(userId).collection('events').snapshots().listen((snapshot) async {
+    _eventsSubscription = FirebaseFirestore.instance.collection('users').doc(userId).collection('events').snapshots().listen((snapshot) async {
       List<String> allIds = [];
       List<Map<String, dynamic>> eventsForWidget = [];
       
+      final pinnedCsv = await HomeWidget.getWidgetData<String>('pinned_event_ids') ?? '';
+      final pinnedIds = pinnedCsv.split(',').where((e) => e.isNotEmpty).toSet();
+      
+      // Track most recent for default widget
+      Map<String, dynamic>? latestEventData;
+      String? latestEventId;
+      DateTime? latestDate;
+
       for (var doc in snapshot.docs) {
         final id = doc.id;
         final data = doc.data();
         allIds.add(id);
-        final int colorInt = data['backgroundColor'] ?? 0xFF2196F3;
+        
+        final dateStr = data['date'] as String?;
+        if (dateStr == null) continue;
+        final date = DateTime.parse(dateStr);
+        
+        // Update latest for default widget
+        if (latestDate == null || date.isAfter(latestDate)) {
+          latestDate = date;
+          latestEventData = data;
+          latestEventId = id;
+        }
+
+        final dynamic rawColor = data['backgroundColor'];
+        int colorInt = 0xFF2196F3;
+        if (rawColor is int) {
+          colorInt = rawColor;
+        } else if (rawColor is String) {
+          colorInt = int.tryParse(rawColor.replaceFirst('#', ''), radix: 16) ?? 0xFF2196F3;
+        }
+        
         final String hexColor = '#${colorInt.toRadixString(16).padLeft(8, '0')}';
-        await HomeWidget.saveWidgetData<String>('event_title_$id', data['title'] ?? 'Untitled');
-        await HomeWidget.saveWidgetData<String>('event_color_$id', hexColor);
         
         // Build time info
-        final date = DateTime.parse(data['date']);
         String timeInfo = '';
         if (data['isCombined'] == true) {
           final info = DateUtilsHelper.calculateBirthInfo(date);
@@ -205,33 +289,66 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
           timeInfo = DateUtilsHelper.formatTimeDiff(date);
         }
         
+        final dynamic updatedAt = data['updatedAt'];
+        final int? version = (updatedAt is Timestamp) ? updatedAt.millisecondsSinceEpoch : null;
+
+        final dynamic rawFontColor = data['fontColor'];
+        String fontColorHex = '#FFFFFFFF';
+        if (rawFontColor is int) {
+          fontColorHex = '#${rawFontColor.toRadixString(16).padLeft(8, '0')}';
+        } else if (rawFontColor is String) {
+          fontColorHex = rawFontColor.startsWith('#') ? rawFontColor : '#$rawFontColor';
+        }
+
         // Get cached image path if available
         final bgUrl = data['backgroundImageUrl'] as String?;
         String? localImagePath;
         if (bgUrl != null && bgUrl.isNotEmpty) {
-          if (bgUrl.startsWith('http')) {
-            // HTTP image - get from cache
-            localImagePath = await ImageCacheService().getImagePath(bgUrl, id);
-            if (localImagePath == bgUrl) localImagePath = null;
-          } else if (!bgUrl.startsWith('data:')) {
-            // Local gallery image - cache it
-            localImagePath = await ImageCacheService().cacheImage(bgUrl, id);
+          localImagePath = await ImageCacheService().getImagePath(bgUrl, id, version: version);
+          if (localImagePath == bgUrl) {
+            // Not cached or version mismatch, try to cache
+            localImagePath = await ImageCacheService().cacheImage(bgUrl, id, version: version);
           }
         }
         
+        // If this event is pinned, re-render its widget image
+        if (pinnedIds.contains(id)) {
+          await WidgetRenderer.renderAndSaveWidget(data, eventId: id);
+        } else {
+          // Also render a preview for unpinned events so they look right in the selection list
+          // We don't await this to keep the sync fast
+          WidgetRenderer.renderAndSaveWidget(data, eventId: id);
+        }
+
         eventsForWidget.add({
           'id': id,
           'title': data['title'] ?? 'Untitled',
           'date': DateFormat('dd-MM-yyyy').format(date),
           'timeInfo': timeInfo,
           'color': hexColor,
+          'fontColor': fontColorHex,
+          'fontFamily': data['selectedFontFamily'] ?? 'Default',
           'imagePath': localImagePath,
           'backgroundImageUrl': bgUrl,
+          // BUG FIX: needed so the native widget-config picker can tell a
+          // stale cached full-render apart from a current one (see
+          // WidgetConfigActivity.selectEvent). Without this the picker had
+          // no way to know its cache was outdated.
+          'updatedAt': version,
         });
+      }
+      
+      // Update default widget with latest event
+      if (latestEventData != null) {
+        await WidgetRenderer.renderAndSaveWidget(latestEventData, eventId: latestEventId);
       }
       
       await HomeWidget.saveWidgetData<String>('all_event_ids', allIds.join(','));
       await HomeWidget.saveWidgetData<String>('all_events_data', jsonEncode(eventsForWidget));
+      await HomeWidget.updateWidget(androidName: 'EventWidgetProvider');
+      
+      // Pre-cache all event images in background
+      ImageCacheService().preCacheEvents(eventsForWidget);
     });
   }
 
@@ -242,8 +359,15 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
     }
     final snap = await FirebaseFirestore.instance.collection('users').doc(userId).collection('events').orderBy('date', descending: true).limit(1).get();
     if (snap.docs.isNotEmpty && mounted) {
-      await WidgetRenderer.renderAndSaveWidget(context, snap.docs.first.data(), eventId: snap.docs.first.id);
+      await WidgetRenderer.renderAndSaveWidget(snap.docs.first.data(), eventId: snap.docs.first.id);
     }
+  }
+
+  void _onEventSaved(String? lastBackgroundImageUrl) {
+    if (lastBackgroundImageUrl != null && lastBackgroundImageUrl.isNotEmpty && mounted) {
+      setState(() => _globalBackgroundImageUrl = lastBackgroundImageUrl);
+    }
+    _updateWidget();
   }
 
   Future<void> _clearImported() async {
@@ -301,8 +425,30 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
     final fontFamily = eventData['selectedFontFamily'] as String? ?? 'Default';
     final fontSize = (eventData['fontSize'] as num?)?.toDouble() ?? defaultFontSize;
     final fontWeightIndex = eventData['fontWeight'] as int? ?? FontWeight.normal.index;
+    
+    // Get custom font color if available, otherwise use default logic
+    Color textColor = defaultColor;
+    final dynamic rawFontColor = eventData['fontColor'];
+    if (rawFontColor != null) {
+      if (rawFontColor is int) {
+        textColor = Color(rawFontColor);
+      } else if (rawFontColor is String) {
+        textColor = Color(int.tryParse(rawFontColor.replaceFirst('#', ''), radix: 16) ?? defaultColor.value);
+      }
+    } else if (hasImage) {
+      textColor = Colors.white;
+    }
+
     FontWeight fontWeight = FontWeight.values[fontWeightIndex < FontWeight.values.length ? fontWeightIndex : 4];
-    TextStyle baseStyle = TextStyle(fontSize: fontSize, fontWeight: fontWeight, color: hasImage ? Colors.white : defaultColor, shadows: hasImage ? [const Shadow(offset: Offset(1, 1), blurRadius: 3.0, color: Colors.black)] : null);
+    TextStyle baseStyle = TextStyle(
+      fontSize: fontSize, 
+      fontWeight: fontWeight, 
+      color: textColor,
+      shadows: hasImage ? [
+        const Shadow(offset: Offset(0, 1), blurRadius: 4.0, color: Colors.black),
+        const Shadow(offset: Offset(0, 1), blurRadius: 10.0, color: Colors.black26),
+      ] : null
+    );
     if (fontFamily != 'Default') { 
       try { return GoogleFonts.getFont(fontFamily, textStyle: baseStyle); } catch (_) { return baseStyle; }
     }
@@ -345,7 +491,7 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
       body: Stack(
         children: [
           StreamBuilder<QuerySnapshot>(
-            stream: FirebaseFirestore.instance.collection('users').doc(userId).collection('events').snapshots(),
+            stream: _eventsStream,
             builder: (context, snapshot) {
               if (!snapshot.hasData) {
                 return const Center(child: CircularProgressIndicator());
@@ -355,13 +501,6 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
                 return const Center(child: Text('No events tracked yet.'));
               }
               
-              // Pre-cache all event images in background
-              final eventsData = docs.map((d) => {
-                ...d.data() as Map<String, dynamic>,
-                'id': d.id,
-              }).toList();
-              ImageCacheService().preCacheEvents(eventsData);
-              
               return ListView.builder(
                 padding: const EdgeInsets.all(8),
                 itemCount: docs.length,
@@ -369,8 +508,18 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
                   final data = docs[i].data() as Map<String, dynamic>;
                   final id = docs[i].id;
                   final bgUrl = data['backgroundImageUrl'] as String?;
-                  final date = DateTime.parse(data['date']);
-                  final bgColor = Color(data['backgroundColor'] ?? 0xFF2196F3);
+                  final dateStr = data['date'] as String?;
+                  if (dateStr == null) return const SizedBox.shrink();
+                  final date = DateTime.parse(dateStr);
+                  
+                  final dynamic rawColor = data['backgroundColor'];
+                  int colorInt = 0xFF2196F3;
+                  if (rawColor is int) {
+                    colorInt = rawColor;
+                  } else if (rawColor is String) {
+                    colorInt = int.tryParse(rawColor.replaceFirst('#', ''), radix: 16) ?? 0xFF2196F3;
+                  }
+                  final bgColor = Color(colorInt);
                   
                   return EventListTile(
                     id: id,
@@ -378,7 +527,7 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
                     bgUrl: bgUrl,
                     date: date,
                     bgColor: bgColor,
-                    onEdit: () => Navigator.push(context, MaterialPageRoute(builder: (c) => EventFormPage(mode: FormMode.edit, eventId: id, eventData: data, generateColor: (s) => Colors.blue, onEventSaved: _updateWidget, globalBackgroundImageUrl: _globalBackgroundImageUrl))),
+                    onEdit: () => Navigator.push(context, MaterialPageRoute(builder: (c) => EventFormPage(mode: FormMode.edit, eventId: id, eventData: data, generateColor: (s) => Colors.blue, onEventSaved: _onEventSaved, globalBackgroundImageUrl: _globalBackgroundImageUrl))),
                     onDelete: () async {
                       await FirebaseFirestore.instance.collection('users').doc(userId).collection('events').doc(id).delete();
                       _updateWidget();
@@ -393,7 +542,7 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
             right: _fabPosition.dx, bottom: _fabPosition.dy,
             child: GestureDetector(
               onPanUpdate: (d) => setState(() => _fabPosition = Offset((_fabPosition.dx - d.delta.dx).clamp(16.0, size.width - 70), (_fabPosition.dy - d.delta.dy).clamp(16.0, size.height - 150))),
-              child: FloatingActionButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (c) => EventFormPage(mode: FormMode.create, generateColor: (s) => Colors.blue, onEventSaved: _updateWidget, globalBackgroundImageUrl: _globalBackgroundImageUrl))), child: const Icon(Icons.add)),
+              child: FloatingActionButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (c) => EventFormPage(mode: FormMode.create, generateColor: (s) => Colors.blue, onEventSaved: _onEventSaved, globalBackgroundImageUrl: _globalBackgroundImageUrl))), child: const Icon(Icons.add)),
             ),
           ),
         ],

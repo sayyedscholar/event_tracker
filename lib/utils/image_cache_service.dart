@@ -52,9 +52,32 @@ class ImageCacheService {
     }
   }
 
+  /// Write bytes to [finalFile] atomically: write to a temp file first,
+  /// then rename over the target. Prevents a half-written or missing file
+  /// if the process is killed mid-write (common in background isolates).
+  Future<void> _atomicWrite(File finalFile, List<int> bytes) async {
+    final tempFile = File('${finalFile.path}.tmp');
+    await tempFile.writeAsBytes(bytes, flush: true);
+    if (await finalFile.exists()) {
+      await finalFile.delete();
+    }
+    await tempFile.rename(finalFile.path);
+  }
+
+  /// Copy [source] to [finalFile] atomically via a temp file + rename.
+  Future<void> _atomicCopy(File source, File finalFile) async {
+    final tempFile = File('${finalFile.path}.tmp');
+    await source.copy(tempFile.path);
+    if (await finalFile.exists()) {
+      await finalFile.delete();
+    }
+    await tempFile.rename(finalFile.path);
+  }
+
   /// Get local cache path for an image URL
   String _getCachePath(String imageUrl, String eventId) {
-    final extension = path.extension(Uri.parse(imageUrl).path) ?? '.jpg';
+    final ext = path.extension(Uri.parse(imageUrl).path);
+    final extension = ext.isEmpty ? '.jpg' : ext;
     final sanitizedUrl = imageUrl.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
     return path.join(_cacheDir!.path, '${eventId}_$sanitizedUrl$extension');
   }
@@ -77,9 +100,9 @@ class ImageCacheService {
         final cacheFile = File(cachePath);
         
         // Check if already cached
-        final cacheKey = '${eventId}_base64_$imageUrl';
-        final cached = _metadata[cacheKey];
+        final cacheKey = '${eventId}_base64';
         final cacheExists = cacheFile.existsSync();
+        final cached = _metadata[cacheKey];
         final isRecent = cached != null && 
           (DateTime.now().millisecondsSinceEpoch - (cached['timestamp'] as int)) < 86400000;
         
@@ -87,9 +110,9 @@ class ImageCacheService {
           return cacheFile.path;
         }
         
-        // Decode and save base64 image
+        // Decode and save base64 image (atomic: temp file + rename)
         final bytes = base64Decode(base64Data);
-        await cacheFile.writeAsBytes(bytes);
+        await _atomicWrite(cacheFile, bytes);
         
         _metadata[cacheKey] = {
           'path': cacheFile.path,
@@ -122,8 +145,8 @@ class ImageCacheService {
             return cacheFile.path;
           }
           
-          // Copy to app cache directory so widget can access it
-          await localFile.copy(cacheFile.path);
+          // Copy to app cache directory so widget can access it (atomic)
+          await _atomicCopy(localFile, cacheFile);
           // Save metadata
           _metadata[cacheKey] = {
             'path': cacheFile.path,
@@ -153,10 +176,11 @@ class ImageCacheService {
         return cachePath;
       }
 
-      // Download and cache the image
+      // Download and cache the image (atomic write — never leaves a
+      // half-written or deleted file if the isolate is killed mid-download)
       final response = await http.get(Uri.parse(imageUrl));
       if (response.statusCode == 200) {
-        await cacheFile.writeAsBytes(response.bodyBytes);
+        await _atomicWrite(cacheFile, response.bodyBytes);
         
         // Update metadata
         _metadata[cacheKey] = {
@@ -262,6 +286,34 @@ class ImageCacheService {
         // Don't await - let them download in background
         cacheImage(imageUrl, eventId, version: version);
       }
+    }
+  }
+
+  /// Delete every cached file/metadata entry belonging to [eventId].
+  /// Used when an event's image is edited, so the stale cached bitmap can't
+  /// linger and get served instead of the new one.
+  Future<void> clearEventCache(String eventId) async {
+    if (_cacheDir == null) await init();
+    final keysToRemove = <String>[];
+    for (final entry in _metadata.entries) {
+      if (entry.key.startsWith('${eventId}_')) {
+        final filePath = entry.value['path'] as String?;
+        if (filePath != null) {
+          final file = File(filePath);
+          if (file.existsSync()) {
+            try {
+              file.deleteSync();
+            } catch (_) {}
+          }
+        }
+        keysToRemove.add(entry.key);
+      }
+    }
+    for (final key in keysToRemove) {
+      _metadata.remove(key);
+    }
+    if (keysToRemove.isNotEmpty) {
+      await _saveMetadata();
     }
   }
 

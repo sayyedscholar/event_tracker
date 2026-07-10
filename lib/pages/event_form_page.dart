@@ -5,10 +5,10 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:home_widget/home_widget.dart';
 
 import '../constants.dart';
 import '../services/picsum_gallery_service.dart';
+import '../utils/date_utils.dart';
 import '../utils/font_utils.dart';
 import '../utils/notification_service.dart';
 import '../utils/widget_renderer.dart';
@@ -18,7 +18,7 @@ enum FormMode { create, edit }
 class EventFormPage extends StatefulWidget {
   final FormMode mode;
   final Color Function(String) generateColor;
-  final VoidCallback onEventSaved;
+  final void Function(String? lastBackgroundImageUrl) onEventSaved;
   final String? eventId;
   final Map<String, dynamic>? eventData;
   final String? globalBackgroundImageUrl;
@@ -46,6 +46,7 @@ class _EventFormPageState extends State<EventFormPage> {
   bool _isLoading = false;
 
   Color _selectedColor = Colors.blue;
+  Color _selectedFontColor = Colors.white;
   String _selectedFontFamily = 'Default';
   String? _customFontUrl;
   String? _backgroundImageUrl;
@@ -124,6 +125,7 @@ class _EventFormPageState extends State<EventFormPage> {
     _fontUrlController = TextEditingController();
     _selectedDate = DateTime.now();
     _selectedColor = widget.generateColor('Event');
+    _selectedFontColor = Colors.white;
     if (widget.globalBackgroundImageUrl != null && widget.globalBackgroundImageUrl!.isNotEmpty) {
       _backgroundImageUrl = widget.globalBackgroundImageUrl;
       _imageUrlController.text = widget.globalBackgroundImageUrl!;
@@ -143,6 +145,7 @@ class _EventFormPageState extends State<EventFormPage> {
     
     _selectedDate = DateTime.parse(data['date'] ?? DateTime.now().toIso8601String());
     _selectedColor = Color(data['backgroundColor'] ?? 0xFF2196F3);
+    _selectedFontColor = Color(data['fontColor'] ?? 0xFFFFFFFF);
     _selectedFontFamily = data['selectedFontFamily'] as String? ?? 'Default';
     _fontSize = (data['fontSize'] as num?)?.toDouble() ?? 22.0;
 
@@ -229,6 +232,7 @@ class _EventFormPageState extends State<EventFormPage> {
         'date': _selectedDate.toIso8601String(),
         'description': _descriptionController.text.isEmpty ? null : _descriptionController.text,
         'backgroundColor': _selectedColor.toARGB32(),
+        'fontColor': _selectedFontColor.toARGB32(),
         'selectedFontFamily': _selectedFontFamily,
         'customFontUrl': _fontUrlController.text.isNotEmpty ? _fontUrlController.text : _customFontUrl,
         'backgroundImageUrl': _imageUrlController.text.isNotEmpty ? _imageUrlController.text : finalImage,
@@ -239,37 +243,51 @@ class _EventFormPageState extends State<EventFormPage> {
         'updatedAt': FieldValue.serverTimestamp(),
       };
 
-      if (widget.mode == FormMode.create) {
-        await docRef.set({
-          ...eventData,
-          'isFromCalendar': false,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-      } else {
-        await docRef.update(eventData);
-      }
+      // BUG FIX: "keeps loading forever, but the value did update" when
+      // offline. This is documented Firestore behavior, not a fluke: local
+      // cache is written synchronously as part of calling set()/update(), so
+      // your snapshot listener sees the new value immediately (that's why
+      // values update). But the *Future* that set()/update() returns does
+      // not resolve until the write is acknowledged by the backend — which
+      // never happens while offline. The old code awaited that Future before
+      // clearing _isLoading, so the spinner ran forever offline even though
+      // the save had already succeeded locally and will sync automatically.
+      // Fix: don't block the UI on the network round trip. Fire the write,
+      // log/report failures in the background, and proceed immediately —
+      // Firestore's offline queue handles the retry/sync on its own.
+      final Future<void> writeFuture = widget.mode == FormMode.create
+          ? docRef.set({
+              ...eventData,
+              'isFromCalendar': false,
+              'createdAt': FieldValue.serverTimestamp(),
+            })
+          : docRef.update(eventData);
+      writeFuture.catchError((e) {
+        debugPrint('Firestore write failed (will retry when online): $e');
+      });
 
-      final now = DateTime.now();
-      DateTime scheduledDate = _selectedDate;
-      final targetThisYear = DateTime(now.year, _selectedDate.month, _selectedDate.day);
-      if (DateTime(now.year, now.month, now.day).isAfter(targetThisYear)) {
-        scheduledDate = DateTime(now.year + 1, _selectedDate.month, _selectedDate.day);
-      } else {
-        scheduledDate = targetThisYear;
-      }
+      final scheduledDate = DateUtilsHelper.nextAnnualOccurrence(_selectedDate);
 
-      await NotificationService().scheduleNotification(
+      // BUG FIX: return value was previously ignored, so a failed schedule
+      // (permission denied, past date, etc.) gave the user no feedback at all.
+      final notifOk = await NotificationService().scheduleNotification(
         id: docRef.id.hashCode,
         title: 'Event Reminder',
         body: 'Today is ${_titleController.text}!',
         scheduledDate: scheduledDate,
       );
+      if (!notifOk && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Event saved, but reminder notification could not be scheduled')),
+        );
+      }
 
       // Update widget data so existing widgets show new image/color
       final widgetEventData = {
         'title': _titleController.text,
         'date': _selectedDate.toIso8601String(),
         'backgroundColor': _selectedColor.toARGB32(),
+        'fontColor': _selectedFontColor.toARGB32(),
         'backgroundImageUrl': _backgroundImageUrl ?? _imageUrlController.text,
         'isCombined': true,
         'fontFamily': _selectedFontFamily,
@@ -278,14 +296,13 @@ class _EventFormPageState extends State<EventFormPage> {
       };
       
       await WidgetRenderer.renderAndSaveWidget(
-        context,
         widgetEventData,
         eventId: docRef.id,
         globalBackgroundImageUrl: _backgroundImageUrl ?? _imageUrlController.text,
         clearCache: true,
       );
 
-      widget.onEventSaved();
+      widget.onEventSaved(_backgroundImageUrl ?? _imageUrlController.text);
       if (mounted) Navigator.pop(context);
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error saving: $e')));
@@ -348,9 +365,9 @@ class _EventFormPageState extends State<EventFormPage> {
                     children: [
                       Text(_titleController.text.isEmpty ? 'Happy Birthday' : _titleController.text, 
                         textAlign: TextAlign.center,
-                        style: FontUtils.getPreviewCardStyle(_selectedFontFamily, fontSize: _fontSize, fontWeight: _fontWeight, textColor: Colors.white, withShadow: true)),
+                        style: FontUtils.getPreviewCardStyle(_selectedFontFamily, fontSize: _fontSize, fontWeight: _fontWeight, textColor: _selectedFontColor, withShadow: true)),
                       const SizedBox(height: 8),
-                      Text(DateFormat('EEEE, dd MMMM yyyy').format(_selectedDate), style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                      Text(DateFormat('EEEE, dd MMMM yyyy').format(_selectedDate), style: TextStyle(color: _selectedFontColor.withOpacity(0.7), fontSize: 13)),
                     ],
                   ),
                 ),
@@ -371,6 +388,30 @@ class _EventFormPageState extends State<EventFormPage> {
             ),
             const Divider(height: 40),
             const Text('Font Style (Swipe for 50+ Fonts)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                const Text('Font Color:', style: TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(width: 12),
+                GestureDetector(
+                  onTap: _showFontColorPicker,
+                  child: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: _selectedFontColor,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.grey.shade300, width: 2),
+                      boxShadow: [
+                        BoxShadow(color: Colors.black.withOpacity(0.1), blurRadius: 4, offset: const Offset(0, 2)),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                TextButton(onPressed: _showFontColorPicker, child: const Text('Change Color')),
+              ],
+            ),
             const SizedBox(height: 12),
             SizedBox(
               height: 100,
@@ -569,6 +610,164 @@ class _EventFormPageState extends State<EventFormPage> {
             },
           ),
         ),
+      ),
+    );
+  }
+
+  void _showFontColorPicker() {
+    HSVColor hsvColor = HSVColor.fromColor(_selectedFontColor);
+    final hexController = TextEditingController(
+      text: '#${_selectedFontColor.value.toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}',
+    );
+    
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            title: const Text('Choose Font Color'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: double.infinity,
+                    height: 60,
+                    decoration: BoxDecoration(
+                      color: hsvColor.toColor(),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.grey.shade300),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Row(
+                    children: [
+                      const Text('Hue:', style: TextStyle(fontSize: 12)),
+                      Expanded(
+                        child: Slider(
+                          value: hsvColor.hue,
+                          min: 0,
+                          max: 360,
+                          activeColor: HSVColor.fromAHSV(1, hsvColor.hue, 1, 1).toColor(),
+                          onChanged: (value) {
+                            setDialogState(() {
+                              hsvColor = HSVColor.fromAHSV(1, value, hsvColor.saturation, hsvColor.value);
+                              hexController.text = '#${hsvColor.toColor().value.toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}';
+                            });
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      const Text('Sat:', style: TextStyle(fontSize: 12)),
+                      Expanded(
+                        child: Slider(
+                          value: hsvColor.saturation,
+                          min: 0,
+                          max: 1,
+                          onChanged: (value) {
+                            setDialogState(() {
+                              hsvColor = HSVColor.fromAHSV(1, hsvColor.hue, value, hsvColor.value);
+                              hexController.text = '#${hsvColor.toColor().value.toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}';
+                            });
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      const Text('Val:', style: TextStyle(fontSize: 12)),
+                      Expanded(
+                        child: Slider(
+                          value: hsvColor.value,
+                          min: 0,
+                          max: 1,
+                          onChanged: (value) {
+                            setDialogState(() {
+                              hsvColor = HSVColor.fromAHSV(1, hsvColor.hue, hsvColor.saturation, value);
+                              hexController.text = '#${hsvColor.toColor().value.toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}';
+                            });
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: hexController,
+                    decoration: const InputDecoration(
+                      labelText: 'Hex Color',
+                      hintText: '#FFFFFFFF',
+                      border: OutlineInputBorder(),
+                      prefixText: '#',
+                    ),
+                    maxLength: 8,
+                    onChanged: (value) {
+                      try {
+                        final cleanValue = value.replaceAll('#', '');
+                        if (cleanValue.length == 6 || cleanValue.length == 8) {
+                          final colorValue = int.parse(cleanValue, radix: 16);
+                          final color = Color(colorValue | 0xFF000000);
+                          setDialogState(() {
+                            hsvColor = HSVColor.fromColor(color);
+                          });
+                        }
+                      } catch (_) {}
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  const Text('Presets:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      Colors.white,
+                      Colors.black,
+                      Colors.blue,
+                      Colors.red,
+                      Colors.green,
+                      Colors.yellow,
+                      Colors.orange,
+                      Colors.purple,
+                    ].map((color) => GestureDetector(
+                      onTap: () {
+                        setDialogState(() {
+                          hsvColor = HSVColor.fromColor(color);
+                          hexController.text = '#${color.value.toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}';
+                        });
+                      },
+                      child: Container(
+                        width: 35,
+                        height: 35,
+                        decoration: BoxDecoration(
+                          color: color,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.grey.shade300, width: 1),
+                        ),
+                      ),
+                    )).toList(),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+              ElevatedButton(
+                onPressed: () {
+                  setState(() {
+                    _selectedFontColor = hsvColor.toColor();
+                  });
+                  Navigator.pop(context);
+                },
+                child: const Text('Apply'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

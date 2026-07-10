@@ -7,15 +7,12 @@
     android:layout_marginBottom="12dp"
     android:background="@drawable/widget_background"
     android:clickable="true"
-    android:focusable="true"
-    android:foreground="?android:attr/selectableItemBackground">
+    android:focusable="true">
 
     <FrameLayout
         android:id="@+id/event_background"
         android:layout_width="match_parent"
-        android:layout_height="140dp"
-        android:background="#2196F3"
-        android:radius="12dp">
+        android:layout_height="140dp">
 
         <ImageView
             android:id="@+id/event_image"
@@ -39,7 +36,7 @@
                 android:textSize="18sp"
                 android:textStyle="bold"
                 android:textColor="#FFFFFF"
-                android:maxLines="1"
+                android:maxLines="2"
                 android:ellipsize="end"
                 android:gravity="center" />
 

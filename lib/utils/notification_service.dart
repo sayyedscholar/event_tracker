@@ -50,6 +50,27 @@ class NotificationService {
     }
   }
 
+  // BUG FIX: nothing previously checked whether the exact-alarm permission
+  // request above was actually granted. On Android 12+ that request just
+  // opens a Settings screen — if the user backs out without toggling it,
+  // permission stays denied. scheduleNotification() then threw internally,
+  // the try/catch swallowed it, returned false, and event_form_page.dart
+  // never checked that return value. Net result: notification silently
+  // never got scheduled, no error anywhere. This exposes the real state so
+  // scheduleNotification can fall back instead of failing silently.
+  Future<bool> hasExactAlarmPermission() async {
+    final AndroidFlutterLocalNotificationsPlugin? androidImplementation =
+        flutterLocalNotificationsPlugin.resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>();
+    if (androidImplementation == null) return true;
+    try {
+      return await androidImplementation.canScheduleExactNotifications() ?? false;
+    } catch (e) {
+      if (kDebugMode) print('Error checking exact alarm permission: $e');
+      return false;
+    }
+  }
+
   Future<bool> scheduleNotification({
     required int id,
     required String title,
@@ -82,6 +103,16 @@ class NotificationService {
 
       final tzScheduledTime = tz.TZDateTime.from(finalSchedule, tz.local);
 
+      // BUG FIX: check the real permission state instead of blindly firing
+      // an exact-mode schedule that silently fails when denied.
+      final canExact = await hasExactAlarmPermission();
+      final scheduleMode = canExact
+          ? AndroidScheduleMode.exactAllowWhileIdle
+          : AndroidScheduleMode.inexactAllowWhileIdle;
+      if (!canExact && kDebugMode) {
+      //  print('Exact alarm permission not granted — scheduling "$title" inexactly (may fire up to ~15 min late)');
+      }
+
       await flutterLocalNotificationsPlugin.zonedSchedule(
         id,
         title,
@@ -97,7 +128,7 @@ class NotificationService {
             showWhen: true,
           ),
         ),
-        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+        androidScheduleMode: scheduleMode,
         uiLocalNotificationDateInterpretation:
             UILocalNotificationDateInterpretation.absoluteTime,
       );

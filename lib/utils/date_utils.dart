@@ -64,4 +64,19 @@ class DateUtilsHelper {
   static bool isSameDay(DateTime d1, DateTime d2) {
     return d1.year == d2.year && d1.month == d2.month && d1.day == d2.day;
   }
+
+  /// Next upcoming occurrence of an annual event (birthday/anniversary),
+  /// at 9:00 AM. If today is the day and it's still before 9 AM, returns
+  /// today; otherwise rolls forward to next year.
+  /// Shared by event_form_page.dart (on save) and main.dart's periodic
+  /// background task (for rescheduling after a reminder fires) so the two
+  /// don't drift out of sync with duplicated logic.
+  static DateTime nextAnnualOccurrence(DateTime eventDate) {
+    final now = DateTime.now();
+    DateTime candidate = DateTime(now.year, eventDate.month, eventDate.day, 9, 0);
+    if (candidate.isBefore(now)) {
+      candidate = DateTime(now.year + 1, eventDate.month, eventDate.day, 9, 0);
+    }
+    return candidate;
+  }
 }

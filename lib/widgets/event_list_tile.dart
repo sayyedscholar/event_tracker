@@ -1,6 +1,3 @@
-import 'dart:convert';
-import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart';
@@ -52,7 +49,6 @@ class EventListTile extends StatefulWidget {
 
 class _EventListTileState extends State<EventListTile> {
   ImageProvider? _imageProvider;
-  bool _isLoading = true;
 
   @override
   void initState() {
@@ -70,10 +66,11 @@ class _EventListTileState extends State<EventListTile> {
 
   Future<void> _loadImage() async {
     if (widget.bgUrl == null) {
-      setState(() {
-        _imageProvider = null;
-        _isLoading = false;
-      });
+      if (mounted) {
+        setState(() {
+          _imageProvider = null;
+        });
+      }
       return;
     }
 
@@ -96,14 +93,12 @@ class _EventListTileState extends State<EventListTile> {
       if (mounted) {
         setState(() {
           _imageProvider = provider;
-          _isLoading = false;
         });
       }
     } catch (e) {
       if (mounted) {
         setState(() {
           _imageProvider = null;
-          _isLoading = false;
         });
       }
     }
@@ -114,10 +109,15 @@ class _EventListTileState extends State<EventListTile> {
     final hasImage = _imageProvider != null;
     
     // Determine text colors based on background
-    final textColor = getTextColorForBackground(widget.bgColor, hasImage: hasImage);
-    final secondaryTextColor = hasImage ? Colors.white70 : (textColor == Colors.black ? Colors.black54 : Colors.white70);
-    final accentColor = hasImage ? Colors.greenAccent : (textColor == Colors.black ? Colors.green.shade700 : Colors.greenAccent);
-    final secondaryAccentColor = hasImage ? Colors.blueAccent : (textColor == Colors.black ? Colors.blue.shade700 : Colors.blueAccent);
+    final baseTextStyle = widget.buildTextStyle(
+      widget.data,
+      defaultFontSize: 18,
+      defaultColor: getTextColorForBackground(widget.bgColor, hasImage: hasImage),
+    );
+    final textColor = baseTextStyle.color ?? Colors.white;
+    final secondaryTextColor = textColor.withOpacity(0.7);
+    final accentColor = textColor.withOpacity(0.9);
+    final secondaryAccentColor = textColor.withOpacity(0.8);
 
     return Card(
       clipBehavior: Clip.antiAlias,
@@ -130,66 +130,76 @@ class _EventListTileState extends State<EventListTile> {
               ? DecorationImage(
                   image: _imageProvider!,
                   fit: BoxFit.cover,
-                  colorFilter: ColorFilter.mode(
-                    Colors.black.withOpacity(0.3),
-                    BlendMode.darken,
-                  ),
                 )
               : null,
         ),
-        child: ListTile(
-          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          title: Text(
-            widget.data['title'] ?? '',
-            style: widget.buildTextStyle(
-              widget.data,
-              defaultFontSize: 18,
-              defaultColor: textColor,
-            ),
-          ),
-          subtitle: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                DateFormat('dd-MM-yyyy').format(widget.date),
-                style: TextStyle(color: secondaryTextColor, fontSize: 12),
-              ),
-              if (widget.data['isCombined'] == true) ...[
-                const SizedBox(height: 4),
-                Text(
-                  'Since: ${DateUtilsHelper.calculateBirthInfo(widget.date)['since']}',
-                  style: TextStyle(color: accentColor, fontSize: 13),
-                ),
-                Text(
-                  'Until: ${DateUtilsHelper.calculateBirthInfo(widget.date)['until']}',
-                  style: TextStyle(color: secondaryAccentColor, fontSize: 13),
-                ),
-              ] else ...[
-                Text(
-                  DateUtilsHelper.formatTimeDiff(widget.date),
-                  style: TextStyle(
-                    color: textColor,
-                    fontWeight: FontWeight.w500,
+        child: Stack(
+          children: [
+            if (hasImage)
+              Container(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.black.withOpacity(0.1),
+                      Colors.black.withOpacity(0.5),
+                    ],
                   ),
                 ),
-              ],
-            ],
-          ),
-          trailing: PopupMenuButton(
-            icon: Icon(Icons.more_vert, color: textColor),
-            itemBuilder: (c) => [
-              const PopupMenuItem(value: 'edit', child: Text('Edit')),
-              const PopupMenuItem(value: 'del', child: Text('Delete')),
-            ],
-            onSelected: (v) {
-              if (v == 'edit') {
-                widget.onEdit();
-              } else if (v == 'del') {
-                widget.onDelete();
-              }
-            },
-          ),
-          onTap: widget.onEdit,
+              ),
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              title: Text(
+                widget.data['title'] ?? '',
+                style: baseTextStyle,
+              ),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    DateFormat('dd-MM-yyyy').format(widget.date),
+                    style: baseTextStyle.copyWith(fontSize: 12, color: secondaryTextColor, fontWeight: FontWeight.normal),
+                  ),
+                  if (widget.data['isCombined'] == true) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Since: ${DateUtilsHelper.calculateBirthInfo(widget.date)['since']}',
+                      style: baseTextStyle.copyWith(fontSize: 13, color: accentColor, fontWeight: FontWeight.normal),
+                    ),
+                    Text(
+                      'Until: ${DateUtilsHelper.calculateBirthInfo(widget.date)['until']}',
+                      style: baseTextStyle.copyWith(fontSize: 13, color: secondaryAccentColor, fontWeight: FontWeight.normal),
+                    ),
+                  ] else ...[
+                    Text(
+                      DateUtilsHelper.formatTimeDiff(widget.date),
+                      style: baseTextStyle.copyWith(
+                        fontSize: 14,
+                        color: textColor,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              trailing: PopupMenuButton(
+                icon: Icon(Icons.more_vert, color: textColor),
+                itemBuilder: (c) => [
+                  const PopupMenuItem(value: 'edit', child: Text('Edit')),
+                  const PopupMenuItem(value: 'del', child: Text('Delete')),
+                ],
+                onSelected: (v) {
+                  if (v == 'edit') {
+                    widget.onEdit();
+                  } else if (v == 'del') {
+                    widget.onDelete();
+                  }
+                },
+              ),
+              onTap: widget.onEdit,
+            ),
+          ],
         ),
       ),
     );
