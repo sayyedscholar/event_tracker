@@ -2,4 +2,7 @@
 <resources>
     <string name="app_name">Event Tracker</string>
     <string name="widget_description">Show your events on home screen</string>
+    <string name="widget_list_description">Show your next upcoming events</string>
+    <string name="widget_list_heading">Upcoming events</string>
+    <string name="widget_list_empty">Open Event Tracker to add events</string>
 </resources>

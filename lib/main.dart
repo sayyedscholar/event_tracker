@@ -52,6 +52,7 @@ void callbackDispatcher() {
       Map<String, dynamic>? latestData;
       String? latestId;
       DateTime? latestDate;
+      final List<MapEntry<DateTime, Map<String, dynamic>>> upcoming = [];
 
       for (var doc in snapshot.docs) {
         final data = doc.data();
@@ -63,6 +64,20 @@ void callbackDispatcher() {
         final dateStr = data['date'] as String?;
         final date = dateStr != null ? DateTime.tryParse(dateStr) : null;
         if (date == null) continue;
+
+        final next = DateUtilsHelper.nextOccurrence(
+          eventDate: date,
+          recurrence: RecurrenceType.fromName(data['recurrence']),
+          calendarType: CalendarType.fromName(data['calendarType']),
+          hijriMonth: (data['hijriMonth'] as num?)?.toInt(),
+          hijriDay: (data['hijriDay'] as num?)?.toInt(),
+        );
+        if (next != null) {
+          upcoming.add(MapEntry(next, {
+            'id': doc.id,
+            'title': data['title'] ?? 'Untitled',
+          }));
+        }
 
         if (latestDate == null || date.isAfter(latestDate)) {
           latestDate = date;
@@ -94,6 +109,19 @@ void callbackDispatcher() {
       if (latestData != null) {
         await WidgetRenderer.renderAndSaveWidget(latestData, eventId: latestId);
       }
+
+      upcoming.sort((a, b) => a.key.compareTo(b.key));
+      final upcomingPayload = upcoming.take(4).map((entry) => {
+            'id': entry.value['id'],
+            'title': entry.value['title'],
+            'date': DateFormat('yyyy-MM-dd').format(entry.key),
+          }).toList();
+      await HomeWidget.saveWidgetData<String>(
+        'upcoming_events',
+        jsonEncode(upcomingPayload),
+      );
+      await HomeWidget.updateWidget(androidName: 'EventListWidgetProvider');
+
       return true;
     } catch (e) {
       return false;
@@ -349,6 +377,7 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
       final List<String> allIds = [];
       final List<Map<String, dynamic>> eventsForWidget = [];
       final List<MapEntry<String, Map<String, dynamic>>> pinnedEvents = [];
+      final List<MapEntry<DateTime, Map<String, dynamic>>> upcoming = [];
 
       final pinnedCsv =
           await HomeWidget.getWidgetData<String>('pinned_event_ids') ?? '';
@@ -367,6 +396,20 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
         final dateStr = data['date'] as String?;
         final date = dateStr != null ? DateTime.tryParse(dateStr) : null;
         if (date == null) continue;
+
+        final next = DateUtilsHelper.nextOccurrence(
+          eventDate: date,
+          recurrence: RecurrenceType.fromName(data['recurrence']),
+          calendarType: CalendarType.fromName(data['calendarType']),
+          hijriMonth: (data['hijriMonth'] as num?)?.toInt(),
+          hijriDay: (data['hijriDay'] as num?)?.toInt(),
+        );
+        if (next != null) {
+          upcoming.add(MapEntry(next, {
+            'id': id,
+            'title': data['title'] ?? 'Untitled',
+          }));
+        }
 
         if (latestDate == null || date.isAfter(latestDate)) {
           latestDate = date;
@@ -440,6 +483,18 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
       if (latestEventData != null) {
         await WidgetRenderer.renderAndSaveWidget(latestEventData, eventId: latestEventId);
       }
+
+      upcoming.sort((a, b) => a.key.compareTo(b.key));
+      final upcomingPayload = upcoming.take(4).map((entry) => {
+            'id': entry.value['id'],
+            'title': entry.value['title'],
+            'date': DateFormat('yyyy-MM-dd').format(entry.key),
+          }).toList();
+      await HomeWidget.saveWidgetData<String>(
+        'upcoming_events',
+        jsonEncode(upcomingPayload),
+      );
+      await HomeWidget.updateWidget(androidName: 'EventListWidgetProvider');
 
       await HomeWidget.saveWidgetData<String>('all_event_ids', allIds.join(','));
       await HomeWidget.saveWidgetData<String>('all_events_data', jsonEncode(eventsForWidget));
