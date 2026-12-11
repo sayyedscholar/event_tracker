@@ -11,6 +11,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Gradle 8.12 does not support the JDK 25 that GitHub's runner ships by
+      # default, so pin the JDK the project targets (AGP 8.9 / jvmTarget 17).
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
