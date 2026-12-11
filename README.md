@@ -13,10 +13,9 @@ A powerful and elegant Flutter application designed to help you keep track of im
 - **🔎 Search & organize**: search, tags, favorites, and All / Upcoming / Past filters.
 - **💾 Backup & export**: JSON backup/restore and `.ics` export for any calendar app.
 - **🔒 Privacy**: optional biometric app lock, account + data deletion.
-- **🖼️ Home Screen Widget**: Beautiful Android widget with smart features:
-  - Background images from URL or phone gallery
-  - **Adaptive text color**: Automatically chooses black/white text based on background brightness
-  - Event selection directly from widget configuration
+- **🖼️ Home Screen Widgets**:
+  - Main widget with background images from URL or phone gallery, adaptive text color, and per-widget event selection
+  - **Upcoming events** list widget with automatically updating countdowns
   - Real-time sync with app data and periodic countdown refresh
 - **🎨 Modern UI**: Built with Google Fonts and custom-designed components for a premium experience.
 - **📱 Platform Support**: Optimized for Android, with foundations for iOS and other Flutter-supported platforms.

@@ -16,6 +16,8 @@
 - **App lock**: optional biometric / screen-lock gate.
 - **Theme is now remembered** across launches.
 - **Settings screen** for appearance, security, reminders, backup, account.
+- **Second home-screen widget**: a native "Upcoming events" list with
+  automatically updating countdowns (no Flutter wake-up needed).
 - **Widget countdown** refreshes for the default widget every 3 hours too.
 - **Tests + CI** (`test/date_utils_test.dart`, GitHub Actions).
 - **Release signing scaffold** — see `docs/RELEASE_SIGNING.md`.
@@ -50,9 +52,6 @@ until `android/key.properties` exists.
 
 ## Deferred on purpose
 
-- **Extra native widget (upcoming list)** — the current widget renders a Flutter
-  bitmap; a second provider needs its own layout/provider and is best done as a
-  separate feature.
 - **Full localization** — needs reviewed Urdu/Arabic translations, not machine
   text.
 - **Crashlytics / Sentry** — needs a Firebase/console project change.
