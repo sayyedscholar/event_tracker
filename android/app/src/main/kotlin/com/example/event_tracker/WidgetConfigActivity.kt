@@ -16,9 +16,7 @@ import androidx.recyclerview.widget.RecyclerView
 import es.antonborri.home_widget.HomeWidgetPlugin
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import android.graphics.Color
-import android.graphics.BitmapFactory
 
 class WidgetConfigActivity : Activity() {
     private var appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
@@ -155,13 +153,7 @@ class WidgetConfigActivity : Activity() {
         val renderedImagePath = widgetData.getString("widget_image$suffix", null)
         var fullRenderSuccess = false
 
-        // BUG FIX: previously any cached render was trusted forever, even if
-        // the event's title/color/font/image had since changed. Selecting an
-        // event in the picker then just showed whatever old bitmap happened
-        // to be on disk — that's the "doesn't update on selection" bug.
-        // Compare the render's stamped version against the event's updatedAt;
-        // a stale render is rejected so the fresh native fallback below runs
-        // instead, while pinned_event_ids still queues a proper re-render.
+        // Never trust a cached render that is older than the event data.
         val renderedVersion = widgetData.getString("widget_image_version$suffix", null)?.toLongOrNull() ?: -1L
         val isStale = event.updatedAt >= 0 && renderedVersion in 0 until event.updatedAt
 
@@ -180,17 +172,16 @@ class WidgetConfigActivity : Activity() {
             var loadedBitmap: android.graphics.Bitmap? = null
             val bgImagePath = widgetData.getString("widget_bg_image$suffix", null)
             if (bgImagePath != null && bgImagePath.isNotEmpty()) {
-                try {
-                    val file = File(bgImagePath)
-                    if (file.exists()) {
-                        val bitmap = BitmapFactory.decodeFile(file.absolutePath)
-                        if (bitmap != null) {
-                            views.setImageViewBitmap(R.id.widget_image, bitmap)
-                            views.setViewVisibility(R.id.widget_image, View.VISIBLE)
-                            loadedBitmap = bitmap
-                        }
+                val bitmap = WidgetImageUtils.decodeScaledBitmap(bgImagePath)
+                if (bitmap != null) {
+                    try {
+                        views.setImageViewBitmap(R.id.widget_image, bitmap)
+                        views.setViewVisibility(R.id.widget_image, View.VISIBLE)
+                        loadedBitmap = bitmap
+                    } catch (t: Throwable) {
+                        android.util.Log.e("EventWidgetConfig", "Could not attach bitmap", t)
                     }
-                } catch (e: Exception) {}
+                }
             }
             
             val imageLoaded = loadedBitmap != null
@@ -225,17 +216,12 @@ class WidgetConfigActivity : Activity() {
     }
 
     private fun loadImageForSelect(path: String, views: android.widget.RemoteViews): android.graphics.Bitmap? {
+        val bitmap = WidgetImageUtils.decodeScaledBitmap(path, 1200, 600) ?: return null
         return try {
-            val file = File(path)
-            if (file.exists()) {
-                val bitmap = BitmapFactory.decodeFile(file.absolutePath)
-                if (bitmap != null) {
-                    views.setImageViewBitmap(R.id.widget_image, bitmap)
-                    views.setViewVisibility(R.id.widget_image, View.VISIBLE)
-                    bitmap
-                } else null
-            } else null
-        } catch (e: Exception) {
+            views.setImageViewBitmap(R.id.widget_image, bitmap)
+            views.setViewVisibility(R.id.widget_image, View.VISIBLE)
+            bitmap
+        } catch (t: Throwable) {
             null
         }
     }
@@ -282,22 +268,20 @@ class WidgetConfigActivity : Activity() {
                 
                 val widgetData = HomeWidgetPlugin.getData(itemView.context)
                 
-                // Try FULL RENDER first (includes text and fonts)
+                // Try FULL RENDER first (includes text and fonts), but only if
+                // it is not older than the event data it was generated from.
                 val fullRenderPath = widgetData.getString("widget_image_${event.id}", null)
-                if (fullRenderPath != null && fullRenderPath.isNotEmpty()) {
-                    try {
-                        val file = File(fullRenderPath)
-                        if (file.exists()) {
-                            val bitmap = BitmapFactory.decodeFile(file.absolutePath)
-                            if (bitmap != null) {
-                                imageView.setImageBitmap(bitmap)
-                                imageView.visibility = View.VISIBLE
-                                hasImage = true
-                                isFullRender = true
-                                loadedBitmap = bitmap
-                            }
-                        }
-                    } catch (e: Exception) {}
+                val fullRenderVersion = widgetData.getString("widget_image_version_${event.id}", null)?.toLongOrNull() ?: -1L
+                val fullRenderStale = event.updatedAt >= 0 && fullRenderVersion in 0 until event.updatedAt
+                if (fullRenderPath != null && fullRenderPath.isNotEmpty() && !fullRenderStale) {
+                    val bitmap = WidgetImageUtils.decodeScaledBitmap(fullRenderPath, 1200, 600)
+                    if (bitmap != null) {
+                        imageView.setImageBitmap(bitmap)
+                        imageView.visibility = View.VISIBLE
+                        hasImage = true
+                        isFullRender = true
+                        loadedBitmap = bitmap
+                    }
                 }
                 
                 if (!isFullRender) {
@@ -311,19 +295,12 @@ class WidgetConfigActivity : Activity() {
                     
                     for (imagePath in imageSources) {
                         if (hasImage) break
-                        try {
-                            val file = File(imagePath)
-                            if (file.exists()) {
-                                val bitmap = BitmapFactory.decodeFile(file.absolutePath)
-                                if (bitmap != null) {
-                                    imageView.setImageBitmap(bitmap)
-                                    imageView.visibility = View.VISIBLE
-                                    hasImage = true
-                                    loadedBitmap = bitmap
-                                }
-                            }
-                        } catch (e: Exception) {
-                            // Ignore image loading errors
+                        val bitmap = WidgetImageUtils.decodeScaledBitmap(imagePath, 600, 400)
+                        if (bitmap != null) {
+                            imageView.setImageBitmap(bitmap)
+                            imageView.visibility = View.VISIBLE
+                            hasImage = true
+                            loadedBitmap = bitmap
                         }
                     }
                 }

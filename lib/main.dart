@@ -100,10 +100,11 @@ void main() async {
 
   // Initialize image cache service
   await ImageCacheService().init();
-  // BUG FIX / CLEANUP: clearOldCache() existed but was never called from
-  // anywhere — dead code, cache grew unbounded forever. Run it once at
-  // startup (cheap, only touches entries older than 30 days).
-  ImageCacheService().clearOldCache();
+  // NOTE: the old code called clearOldCache() here on every launch, which
+  // deleted cached images after 30 days even when the widget was still using
+  // them. Offline devices then lost their widget backgrounds permanently.
+  // Cache cleanup now only removes images that belong to deleted events
+  // (see ImageCacheService.pruneOrphans), never ones that are still in use.
 
   runApp(const EventTrackerApp());
 }
@@ -220,7 +221,10 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
   void initState() {
     super.initState();
     HomeWidget.setAppGroupId('group.event_tracker');
-    _updateWidget();
+    // No _updateWidget() here: the Firestore listener below renders the latest
+    // and pinned events immediately (and on every change). Rendering from both
+    // places used to start two renders of the same event at the same time,
+    // which is what corrupted the widget PNG.
     _setupEventSync();
     
     final userId = FirebaseAuth.instance.currentUser?.uid;
@@ -242,13 +246,21 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
     if (userId == null) {
       return;
     }
-    _eventsSubscription = FirebaseFirestore.instance.collection('users').doc(userId).collection('events').snapshots().listen((snapshot) async {
-      List<String> allIds = [];
-      List<Map<String, dynamic>> eventsForWidget = [];
-      
-      final pinnedCsv = await HomeWidget.getWidgetData<String>('pinned_event_ids') ?? '';
-      final pinnedIds = pinnedCsv.split(',').where((e) => e.isNotEmpty).toSet();
-      
+    _eventsSubscription = FirebaseFirestore.instance
+        .collection('users')
+        .doc(userId)
+        .collection('events')
+        .snapshots()
+        .listen((snapshot) async {
+      final List<String> allIds = [];
+      final List<Map<String, dynamic>> eventsForWidget = [];
+      final List<MapEntry<String, Map<String, dynamic>>> pinnedEvents = [];
+
+      final pinnedCsv =
+          await HomeWidget.getWidgetData<String>('pinned_event_ids') ?? '';
+      final pinnedIds =
+          pinnedCsv.split(',').where((e) => e.isNotEmpty).toSet();
+
       // Track most recent for default widget
       Map<String, dynamic>? latestEventData;
       String? latestEventId;
@@ -258,11 +270,11 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
         final id = doc.id;
         final data = doc.data();
         allIds.add(id);
-        
+
         final dateStr = data['date'] as String?;
-        if (dateStr == null) continue;
-        final date = DateTime.parse(dateStr);
-        
+        final date = dateStr != null ? DateTime.tryParse(dateStr) : null;
+        if (date == null) continue;
+
         // Update latest for default widget
         if (latestDate == null || date.isAfter(latestDate)) {
           latestDate = date;
@@ -277,9 +289,9 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
         } else if (rawColor is String) {
           colorInt = int.tryParse(rawColor.replaceFirst('#', ''), radix: 16) ?? 0xFF2196F3;
         }
-        
+
         final String hexColor = '#${colorInt.toRadixString(16).padLeft(8, '0')}';
-        
+
         // Build time info
         String timeInfo = '';
         if (data['isCombined'] == true) {
@@ -288,7 +300,7 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
         } else {
           timeInfo = DateUtilsHelper.formatTimeDiff(date);
         }
-        
+
         final dynamic updatedAt = data['updatedAt'];
         final int? version = (updatedAt is Timestamp) ? updatedAt.millisecondsSinceEpoch : null;
 
@@ -300,26 +312,21 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
           fontColorHex = rawFontColor.startsWith('#') ? rawFontColor : '#$rawFontColor';
         }
 
-        // Get cached image path if available
+        // Make sure the image exists on disk (reuse it when it already does,
+        // download it only when it is missing).
         final bgUrl = data['backgroundImageUrl'] as String?;
         String? localImagePath;
         if (bgUrl != null && bgUrl.isNotEmpty) {
-          localImagePath = await ImageCacheService().getImagePath(bgUrl, id, version: version);
-          if (localImagePath == bgUrl) {
-            // Not cached or version mismatch, try to cache
-            localImagePath = await ImageCacheService().cacheImage(bgUrl, id, version: version);
-          }
-        }
-        
-        // If this event is pinned, re-render its widget image
-        if (pinnedIds.contains(id)) {
-          await WidgetRenderer.renderAndSaveWidget(data, eventId: id);
-        } else {
-          // Also render a preview for unpinned events so they look right in the selection list
-          // We don't await this to keep the sync fast
-          WidgetRenderer.renderAndSaveWidget(data, eventId: id);
+          localImagePath = await ImageCacheService().cacheImage(bgUrl, id, version: version);
         }
 
+        if (pinnedIds.contains(id)) {
+          pinnedEvents.add(MapEntry(id, data));
+        }
+
+        // Never push base64 image data into SharedPreferences: one photo is
+        // easily 100+ KB, and `all_events_data` would grow into the megabytes.
+        final bool isInlineBase64 = bgUrl != null && bgUrl.startsWith('data:');
         eventsForWidget.add({
           'id': id,
           'title': data['title'] ?? 'Untitled',
@@ -328,46 +335,53 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
           'color': hexColor,
           'fontColor': fontColorHex,
           'fontFamily': data['selectedFontFamily'] ?? 'Default',
-          'imagePath': localImagePath,
-          'backgroundImageUrl': bgUrl,
-          // BUG FIX: needed so the native widget-config picker can tell a
-          // stale cached full-render apart from a current one (see
-          // WidgetConfigActivity.selectEvent). Without this the picker had
-          // no way to know its cache was outdated.
+          // Only real files can be read by the native picker.
+          'imagePath': (localImagePath != null &&
+                  !localImagePath.startsWith('http') &&
+                  !localImagePath.startsWith('data:') &&
+                  File(localImagePath).existsSync())
+              ? localImagePath
+              : null,
+          'backgroundImageUrl': (bgUrl != null && !isInlineBase64) ? bgUrl : null,
+          // Needed so the native widget-config picker can tell a stale cached
+          // full-render apart from a current one.
           'updatedAt': version,
         });
       }
-      
+
+      // Only re-render widgets that are actually placed on the home screen.
+      // The old code rendered *every* event on every Firestore snapshot - N
+      // concurrent Flutter renders for N events, which is slow, drains the
+      // battery and is exactly what made renders collide and lose the image.
+      for (final entry in pinnedEvents) {
+        await WidgetRenderer.renderAndSaveWidget(entry.value, eventId: entry.key);
+      }
+
       // Update default widget with latest event
       if (latestEventData != null) {
         await WidgetRenderer.renderAndSaveWidget(latestEventData, eventId: latestEventId);
       }
-      
+
       await HomeWidget.saveWidgetData<String>('all_event_ids', allIds.join(','));
       await HomeWidget.saveWidgetData<String>('all_events_data', jsonEncode(eventsForWidget));
+      await HomeWidget.saveWidgetData<String>('latest_event_id', latestEventId ?? '');
       await HomeWidget.updateWidget(androidName: 'EventWidgetProvider');
-      
-      // Pre-cache all event images in background
-      ImageCacheService().preCacheEvents(eventsForWidget);
-    });
-  }
 
-  Future<void> _updateWidget() async {
-    final userId = FirebaseAuth.instance.currentUser?.uid;
-    if (userId == null) {
-      return;
-    }
-    final snap = await FirebaseFirestore.instance.collection('users').doc(userId).collection('events').orderBy('date', descending: true).limit(1).get();
-    if (snap.docs.isNotEmpty && mounted) {
-      await WidgetRenderer.renderAndSaveWidget(snap.docs.first.data(), eventId: snap.docs.first.id);
-    }
+      // Drop cached images of deleted events (never touches live images).
+      try {
+        await ImageCacheService().pruneOrphans(activeEventIds: allIds.toSet());
+      } catch (e) {
+        debugPrint('Cache prune failed: $e');
+      }
+    });
   }
 
   void _onEventSaved(String? lastBackgroundImageUrl) {
     if (lastBackgroundImageUrl != null && lastBackgroundImageUrl.isNotEmpty && mounted) {
       setState(() => _globalBackgroundImageUrl = lastBackgroundImageUrl);
     }
-    _updateWidget();
+    // No explicit widget refresh needed: the Firestore snapshot listener above
+    // re-renders the affected widget as soon as the write is observed.
   }
 
   Future<void> _clearImported() async {
@@ -394,7 +408,6 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
       await doc.reference.delete();
     }
     _showMessage('Cleared imported events');
-    _updateWidget();
   }
 
   void _testNotification() async {
@@ -530,7 +543,6 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
                     onEdit: () => Navigator.push(context, MaterialPageRoute(builder: (c) => EventFormPage(mode: FormMode.edit, eventId: id, eventData: data, generateColor: (s) => Colors.blue, onEventSaved: _onEventSaved, globalBackgroundImageUrl: _globalBackgroundImageUrl))),
                     onDelete: () async {
                       await FirebaseFirestore.instance.collection('users').doc(userId).collection('events').doc(id).delete();
-                      _updateWidget();
                     },
                     buildTextStyle: _buildEventTextStyle,
                   );

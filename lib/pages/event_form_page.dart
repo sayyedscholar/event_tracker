@@ -226,6 +226,12 @@ class _EventFormPageState extends State<EventFormPage> {
       final docRef = FirebaseFirestore.instance.collection('users').doc(userId).collection('events').doc(docId);
 
       final String? finalImage = await _processImage();
+      // One source of truth for the image reference. Previously Firestore and
+      // the widget could receive different values (e.g. URL typed over a picked
+      // gallery image), so the widget showed a different picture than the app.
+      final String? resolvedBackgroundImage = _imageUrlController.text.isNotEmpty
+          ? _imageUrlController.text
+          : finalImage;
       
       final eventData = {
         'title': _titleController.text,
@@ -235,7 +241,7 @@ class _EventFormPageState extends State<EventFormPage> {
         'fontColor': _selectedFontColor.toARGB32(),
         'selectedFontFamily': _selectedFontFamily,
         'customFontUrl': _fontUrlController.text.isNotEmpty ? _fontUrlController.text : _customFontUrl,
-        'backgroundImageUrl': _imageUrlController.text.isNotEmpty ? _imageUrlController.text : finalImage,
+        'backgroundImageUrl': resolvedBackgroundImage,
         'fontSize': _fontSize,
         'fontWeight': _fontWeight.index,
         'actualDate': _selectedDate.toIso8601String(),
@@ -288,21 +294,22 @@ class _EventFormPageState extends State<EventFormPage> {
         'date': _selectedDate.toIso8601String(),
         'backgroundColor': _selectedColor.toARGB32(),
         'fontColor': _selectedFontColor.toARGB32(),
-        'backgroundImageUrl': _backgroundImageUrl ?? _imageUrlController.text,
+        'backgroundImageUrl': resolvedBackgroundImage,
         'isCombined': true,
         'fontFamily': _selectedFontFamily,
         'fontSize': _fontSize,
         'fontWeight': _fontWeight.index,
+        'updatedAt': Timestamp.now(),
       };
       
       await WidgetRenderer.renderAndSaveWidget(
         widgetEventData,
         eventId: docRef.id,
-        globalBackgroundImageUrl: _backgroundImageUrl ?? _imageUrlController.text,
+        globalBackgroundImageUrl: resolvedBackgroundImage,
         clearCache: true,
       );
 
-      widget.onEventSaved(_backgroundImageUrl ?? _imageUrlController.text);
+      widget.onEventSaved(resolvedBackgroundImage);
       if (mounted) Navigator.pop(context);
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error saving: $e')));
