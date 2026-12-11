@@ -56,3 +56,11 @@ app.*.map.json
 
 # Windows reserved device file
 nul
+# Release signing secrets
+/android/key.properties
+*.jks
+*.keystore
+
+
+# Local tooling
+.nezha/

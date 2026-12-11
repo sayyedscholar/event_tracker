@@ -42,6 +42,8 @@ class _EventFormPageState extends State<EventFormPage> {
   late TextEditingController _descriptionController;
   late TextEditingController _imageUrlController;
   late TextEditingController _fontUrlController;
+  late TextEditingController _tagsController;
+  late TextEditingController _locationController;
   late DateTime _selectedDate;
   bool _isLoading = false;
 
@@ -52,7 +54,13 @@ class _EventFormPageState extends State<EventFormPage> {
   String? _backgroundImageUrl;
   double _fontSize = 22.0;
   final FontWeight _fontWeight = FontWeight.bold;
-  
+
+  RecurrenceType _recurrence = RecurrenceType.yearly;
+  CalendarType _calendarType = CalendarType.gregorian;
+  bool _remindersEnabled = true;
+  Set<int> _reminderOffsets = {0};
+  TimeOfDay _reminderTime = const TimeOfDay(hour: 9, minute: 0);
+
   File? _localImageFile;
   final ImagePicker _picker = ImagePicker();
 
@@ -123,6 +131,8 @@ class _EventFormPageState extends State<EventFormPage> {
     _descriptionController = TextEditingController();
     _imageUrlController = TextEditingController();
     _fontUrlController = TextEditingController();
+    _tagsController = TextEditingController();
+    _locationController = TextEditingController();
     _selectedDate = DateTime.now();
     _selectedColor = widget.generateColor('Event');
     _selectedFontColor = Colors.white;
@@ -136,6 +146,10 @@ class _EventFormPageState extends State<EventFormPage> {
     final data = widget.eventData!;
     _titleController = TextEditingController(text: data['title'] ?? '');
     _descriptionController = TextEditingController(text: data['description'] ?? '');
+    _tagsController = TextEditingController(
+      text: ((data['tags'] as List?) ?? const []).join(', '),
+    );
+    _locationController = TextEditingController(text: data['location'] ?? '');
     
     _backgroundImageUrl = data['backgroundImageUrl'] as String?;
     _imageUrlController = TextEditingController(text: (_backgroundImageUrl?.startsWith('http') ?? false) ? _backgroundImageUrl : '');
@@ -149,6 +163,19 @@ class _EventFormPageState extends State<EventFormPage> {
     _selectedFontFamily = data['selectedFontFamily'] as String? ?? 'Default';
     _fontSize = (data['fontSize'] as num?)?.toDouble() ?? 22.0;
 
+    _recurrence = RecurrenceType.fromName(data['recurrence']);
+    _calendarType = CalendarType.fromName(data['calendarType']);
+    _remindersEnabled = data['reminderEnabled'] as bool? ?? true;
+    final storedOffsets = ((data['reminderOffsets'] as List?) ?? const [])
+        .whereType<num>()
+        .map((e) => e.toInt())
+        .toSet();
+    _reminderOffsets = storedOffsets.isEmpty ? {0} : storedOffsets;
+    _reminderTime = TimeOfDay(
+      hour: (data['reminderHour'] as num?)?.toInt() ?? 9,
+      minute: (data['reminderMinute'] as num?)?.toInt() ?? 0,
+    );
+
     if (_backgroundImageUrl != null && !_backgroundImageUrl!.startsWith('http') && !_backgroundImageUrl!.startsWith('data:')) {
       final file = File(_backgroundImageUrl!);
       if (file.existsSync()) {
@@ -156,6 +183,13 @@ class _EventFormPageState extends State<EventFormPage> {
       }
     }
   }
+
+  List<String> get _parsedTags => _tagsController.text
+      .split(RegExp(r'[,;]'))
+      .map((tag) => tag.trim())
+      .where((tag) => tag.isNotEmpty)
+      .toSet()
+      .toList();
 
   void _handleFontUrlChange(String url) {
     if (url.contains('family=')) {
@@ -237,6 +271,8 @@ class _EventFormPageState extends State<EventFormPage> {
         'title': _titleController.text,
         'date': _selectedDate.toIso8601String(),
         'description': _descriptionController.text.isEmpty ? null : _descriptionController.text,
+        'location': _locationController.text.trim().isEmpty ? null : _locationController.text.trim(),
+        'tags': _parsedTags,
         'backgroundColor': _selectedColor.toARGB32(),
         'fontColor': _selectedFontColor.toARGB32(),
         'selectedFontFamily': _selectedFontFamily,
@@ -246,6 +282,16 @@ class _EventFormPageState extends State<EventFormPage> {
         'fontWeight': _fontWeight.index,
         'actualDate': _selectedDate.toIso8601String(),
         'isCombined': true,
+        'recurrence': _recurrence.storageName,
+        'calendarType': _calendarType.storageName,
+        'hijriYear': _calendarType == CalendarType.hijri ? DateUtilsHelper.hijriParts(_selectedDate).year : null,
+        'hijriMonth': _calendarType == CalendarType.hijri ? DateUtilsHelper.hijriParts(_selectedDate).month : null,
+        'hijriDay': _calendarType == CalendarType.hijri ? DateUtilsHelper.hijriParts(_selectedDate).day : null,
+        'reminderEnabled': _remindersEnabled,
+        'reminderOffsets': (_reminderOffsets.toList()..sort()),
+        'reminderHour': _reminderTime.hour,
+        'reminderMinute': _reminderTime.minute,
+        'isFavorite': widget.eventData?['isFavorite'] ?? false,
         'updatedAt': FieldValue.serverTimestamp(),
       };
 
@@ -272,20 +318,43 @@ class _EventFormPageState extends State<EventFormPage> {
         debugPrint('Firestore write failed (will retry when online): $e');
       });
 
-      final scheduledDate = DateUtilsHelper.nextAnnualOccurrence(_selectedDate);
+      final scheduledCount = _remindersEnabled
+          ? await NotificationService().scheduleEventReminders(
+              eventId: docRef.id,
+              title: _titleController.text,
+              eventDate: _selectedDate,
+              recurrence: _recurrence,
+              calendarType: _calendarType,
+              hijriMonth: _calendarType == CalendarType.hijri
+                  ? DateUtilsHelper.hijriParts(_selectedDate).month
+                  : null,
+              hijriDay: _calendarType == CalendarType.hijri
+                  ? DateUtilsHelper.hijriParts(_selectedDate).day
+                  : null,
+              offsets: _reminderOffsets.toList(),
+              hour: _reminderTime.hour,
+              minute: _reminderTime.minute,
+            )
+          : await () async {
+              await NotificationService().cancelEventReminders(docRef.id);
+              return 0;
+            }();
 
-      // BUG FIX: return value was previously ignored, so a failed schedule
-      // (permission denied, past date, etc.) gave the user no feedback at all.
-      final notifOk = await NotificationService().scheduleNotification(
-        id: docRef.id.hashCode,
-        title: 'Event Reminder',
-        body: 'Today is ${_titleController.text}!',
-        scheduledDate: scheduledDate,
-      );
-      if (!notifOk && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Event saved, but reminder notification could not be scheduled')),
+      if (_remindersEnabled && scheduledCount == 0 && mounted) {
+        final occurrence = DateUtilsHelper.nextOccurrence(
+          eventDate: _selectedDate,
+          recurrence: _recurrence,
+          calendarType: _calendarType,
         );
+        if (occurrence != null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Event saved. The selected reminder times already passed for this occurrence.',
+              ),
+            ),
+          );
+        }
       }
 
       // Update widget data so existing widgets show new image/color
@@ -375,6 +444,8 @@ class _EventFormPageState extends State<EventFormPage> {
                         style: FontUtils.getPreviewCardStyle(_selectedFontFamily, fontSize: _fontSize, fontWeight: _fontWeight, textColor: _selectedFontColor, withShadow: true)),
                       const SizedBox(height: 8),
                       Text(DateFormat('EEEE, dd MMMM yyyy').format(_selectedDate), style: TextStyle(color: _selectedFontColor.withOpacity(0.7), fontSize: 13)),
+                      const SizedBox(height: 2),
+                      Text(DateUtilsHelper.formatHijri(_selectedDate), style: TextStyle(color: _selectedFontColor.withOpacity(0.6), fontSize: 12)),
                     ],
                   ),
                 ),
@@ -383,15 +454,135 @@ class _EventFormPageState extends State<EventFormPage> {
             const SizedBox(height: 24),
             TextField(controller: _titleController, decoration: const InputDecoration(labelText: 'Event Title', border: OutlineInputBorder()), onChanged: (_) => setState(() {})),
             const SizedBox(height: 16),
+            TextField(
+              controller: _descriptionController,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                labelText: 'Notes (optional)',
+                hintText: 'Gift ideas, plans, anything to remember',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 16),
             ListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Event Date'),
-              subtitle: Text(DateFormat('EEEE, dd MMMM yyyy').format(_selectedDate)),
+              subtitle: Text(
+                '${DateFormat('EEEE, dd MMMM yyyy').format(_selectedDate)}\nHijri: ${DateUtilsHelper.formatHijri(_selectedDate)}',
+              ),
+              isThreeLine: true,
               trailing: const Icon(Icons.calendar_today),
               onTap: () async {
                 final date = await showDatePicker(context: context, initialDate: _selectedDate, firstDate: DateTime(1900), lastDate: DateTime(2100));
                 if (date != null) setState(() => _selectedDate = date);
               },
+            ),
+            const SizedBox(height: 8),
+            DropdownButtonFormField<RecurrenceType>(
+              initialValue: _recurrence,
+              decoration: const InputDecoration(
+                labelText: 'Repeats',
+                border: OutlineInputBorder(),
+              ),
+              items: RecurrenceType.values
+                  .map((type) => DropdownMenuItem(value: type, child: Text(type.label)))
+                  .toList(),
+              onChanged: (value) {
+                if (value != null) setState(() => _recurrence = value);
+              },
+            ),
+            if (_recurrence == RecurrenceType.yearly) ...[
+              const SizedBox(height: 12),
+              DropdownButtonFormField<CalendarType>(
+                initialValue: _calendarType,
+                decoration: const InputDecoration(
+                  labelText: 'Anniversary follows',
+                  border: OutlineInputBorder(),
+                  helperText: 'Hijri dates move about 11 days earlier each Gregorian year.',
+                ),
+                items: CalendarType.values
+                    .map((type) => DropdownMenuItem(value: type, child: Text(type.label)))
+                    .toList(),
+                onChanged: (value) {
+                  if (value != null) setState(() => _calendarType = value);
+                },
+              ),
+            ],
+            const Divider(height: 32),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Reminders'),
+              subtitle: Text(
+                _remindersEnabled
+                    ? 'At ${_reminderTime.format(context)} on the selected days'
+                    : 'Off',
+              ),
+              value: _remindersEnabled,
+              onChanged: (value) => setState(() => _remindersEnabled = value),
+            ),
+            if (_remindersEnabled) ...[
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  for (final entry in const {
+                    30: '1 month before',
+                    14: '2 weeks before',
+                    7: '1 week before',
+                    3: '3 days before',
+                    1: '1 day before',
+                    0: 'On the day',
+                  }.entries)
+                    FilterChip(
+                      label: Text(entry.value),
+                      selected: _reminderOffsets.contains(entry.key),
+                      onSelected: (selected) {
+                        setState(() {
+                          if (selected) {
+                            _reminderOffsets.add(entry.key);
+                          } else {
+                            _reminderOffsets.remove(entry.key);
+                          }
+                        });
+                      },
+                    ),
+                ],
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Reminder time'),
+                trailing: Text(
+                  _reminderTime.format(context),
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                onTap: () async {
+                  final time = await showTimePicker(
+                    context: context,
+                    initialTime: _reminderTime,
+                  );
+                  if (time != null) setState(() => _reminderTime = time);
+                },
+              ),
+            ],
+            const SizedBox(height: 8),
+            TextField(
+              controller: _tagsController,
+              decoration: const InputDecoration(
+                labelText: 'Tags (optional)',
+                hintText: 'Birthday, Family, Islamic',
+                border: OutlineInputBorder(),
+                suffixIcon: Icon(Icons.sell_outlined),
+              ),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _locationController,
+              decoration: const InputDecoration(
+                labelText: 'Location (optional)',
+                hintText: 'City, venue, or address',
+                border: OutlineInputBorder(),
+                suffixIcon: Icon(Icons.place_outlined),
+              ),
             ),
             const Divider(height: 40),
             const Text('Font Style (Swipe for 50+ Fonts)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),

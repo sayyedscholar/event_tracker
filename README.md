@@ -7,13 +7,17 @@ A powerful and elegant Flutter application designed to help you keep track of im
 ## ✨ Features
 
 - **🚀 Firebase Integration**: Secure authentication with Google Sign-In and cloud storage with Firestore.
-- **📅 Calendar Sync**: Seamlessly integrate with your device's native calendar to manage events.
+- **🔁 Flexible recurrence**: yearly (Gregorian or **Hijri**), monthly, weekly, or one-time events.
+- **🌙 Hijri support**: Umm al-Qura dates on every event, with lunar-year anniversaries.
+- **🔔 Smart reminders**: multiple lead times (1 month → day-of), custom time, tap-to-open, automatic rescheduling.
+- **🔎 Search & organize**: search, tags, favorites, and All / Upcoming / Past filters.
+- **💾 Backup & export**: JSON backup/restore and `.ics` export for any calendar app.
+- **🔒 Privacy**: optional biometric app lock, account + data deletion.
 - **🖼️ Home Screen Widget**: Beautiful Android widget with smart features:
   - Background images from URL or phone gallery
   - **Adaptive text color**: Automatically chooses black/white text based on background brightness
   - Event selection directly from widget configuration
-  - Real-time sync with app data
-- **🔔 Smart Notifications**: Get reminded about upcoming events so you never miss a beat.
+  - Real-time sync with app data and periodic countdown refresh
 - **🎨 Modern UI**: Built with Google Fonts and custom-designed components for a premium experience.
 - **📱 Platform Support**: Optimized for Android, with foundations for iOS and other Flutter-supported platforms.
 
@@ -44,6 +48,12 @@ A powerful and elegant Flutter application designed to help you keep track of im
 3.  **Setup Firebase**:
     - Download `google-services.json` (Android) and `GoogleService-Info.plist` (iOS) from your Firebase Console.
     - Place them in `android/app/` and `ios/Runner/` respectively.
+    - Deploy the security rules (otherwise the console rules stay active):
+      ```bash
+      firebase login
+      firebase use <your-project-id>
+      firebase deploy --only firestore:rules
+      ```
 
 4.  **Run the app**:
     ```bash
@@ -63,9 +73,19 @@ flutter build apk --release
 The APK will be located at:
 `build/app/outputs/flutter-apk/app-release.apk`
 
+Release builds currently fall back to the debug keystore. To sign with your own
+upload key, follow [`docs/RELEASE_SIGNING.md`](docs/RELEASE_SIGNING.md).
+
 For app bundle (for Play Store):
 ```bash
 flutter build appbundle --release
+```
+
+Run the checks locally:
+
+```bash
+flutter analyze
+flutter test
 ```
 
 ---
@@ -73,9 +93,17 @@ flutter build appbundle --release
 ## 📂 Project Structure
 
 - `lib/`: Main application logic and UI components.
+  - `utils/date_utils.dart`: recurrence + Hijri + next-occurrence engine
+  - `utils/notification_service.dart`: stable reminder IDs, multi-offset scheduling
+  - `utils/app_lock.dart`: optional biometric gate
+  - `services/export_service.dart`: JSON backup, `.ics` export, import
+  - `pages/settings_page.dart`: appearance, security, backup, account
+  - `pages/event_form_page.dart`: event editor (recurrence, reminders, tags, notes)
 - `android/`: Android-specific configuration and Kotlin code for the widget.
   - `EventWidgetProvider.kt`: Widget update provider with adaptive text color
   - `WidgetConfigActivity.kt`: Widget configuration activity with event selection
+- `test/`: unit tests (recurrence, Hijri, notification IDs)
+- `firestore.rules`: owner-only security rules for `/users/{uid}/...`
 - `assets/`: App icons and static assets.
 
 ---

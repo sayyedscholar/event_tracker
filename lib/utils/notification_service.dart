@@ -1,7 +1,11 @@
-import 'package:flutter_local_notifications/flutter_local_notifications.dart';
-import 'package:timezone/timezone.dart' as tz;
-import 'package:timezone/data/latest.dart' as tz;
 import 'package:flutter/foundation.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:timezone/data/latest.dart' as tz;
+import 'package:timezone/timezone.dart' as tz;
+
+import 'date_utils.dart';
+
+typedef NotificationTapHandler = void Function(String eventId);
 
 class NotificationService {
   static final NotificationService _instance = NotificationService._internal();
@@ -13,9 +17,15 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
       FlutterLocalNotificationsPlugin();
 
+  /// Set by the UI so a tapped reminder can open the matching event.
+  NotificationTapHandler? onNotificationTap;
+
+  /// Payload received when the app was launched from a notification, before
+  /// the UI had a chance to install [onNotificationTap].
+  String? _pendingPayload;
+
   Future<void> init() async {
     tz.initializeTimeZones();
-    // Use local time by default
     tz.setLocalLocation(tz.local);
 
     const AndroidInitializationSettings initializationSettingsAndroid =
@@ -28,11 +38,37 @@ class NotificationService {
       initializationSettings,
       onDidReceiveNotificationResponse:
           (NotificationResponse notificationResponse) {
-        if (kDebugMode) {
-          print('Notification clicked: ${notificationResponse.payload}');
-        }
+        _handlePayload(notificationResponse.payload);
       },
     );
+
+    try {
+      final launchDetails =
+          await flutterLocalNotificationsPlugin.getNotificationAppLaunchDetails();
+      if ((launchDetails?.didNotificationLaunchApp ?? false) &&
+          launchDetails?.notificationResponse?.payload != null) {
+        _handlePayload(launchDetails!.notificationResponse!.payload);
+      }
+    } catch (e) {
+      if (kDebugMode) print('Could not read notification launch details: $e');
+    }
+  }
+
+  void _handlePayload(String? payload) {
+    if (payload == null || payload.isEmpty) return;
+    if (onNotificationTap != null) {
+      onNotificationTap!(payload);
+    } else {
+      _pendingPayload = payload;
+    }
+  }
+
+  /// The UI calls this once after startup and whenever it resumes.
+  void consumePendingPayload() {
+    final payload = _pendingPayload;
+    if (payload == null) return;
+    _pendingPayload = null;
+    onNotificationTap?.call(payload);
   }
 
   Future<void> requestPermissions() async {
@@ -50,14 +86,6 @@ class NotificationService {
     }
   }
 
-  // BUG FIX: nothing previously checked whether the exact-alarm permission
-  // request above was actually granted. On Android 12+ that request just
-  // opens a Settings screen — if the user backs out without toggling it,
-  // permission stays denied. scheduleNotification() then threw internally,
-  // the try/catch swallowed it, returned false, and event_form_page.dart
-  // never checked that return value. Net result: notification silently
-  // never got scheduled, no error anywhere. This exposes the real state so
-  // scheduleNotification can fall back instead of failing silently.
   Future<bool> hasExactAlarmPermission() async {
     final AndroidFlutterLocalNotificationsPlugin? androidImplementation =
         flutterLocalNotificationsPlugin.resolvePlatformSpecificImplementation<
@@ -71,47 +99,107 @@ class NotificationService {
     }
   }
 
+  /// Deterministic 32-bit FNV-1a hash. [String.hashCode] is not guaranteed to
+  /// be stable across Dart versions, which used to make it impossible to
+  /// cancel a reminder scheduled by an older build.
+  static int stableHash(String value) {
+    var hash = 0x811c9dc5;
+    for (final unit in value.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0xFFFFFFFF;
+    }
+    return hash;
+  }
+
+  static int notificationIdFor(String eventId, int offsetDays) {
+    final index = DateUtilsHelper.supportedReminderOffsets.indexOf(offsetDays);
+    final safeIndex = index < 0 ? 0 : index;
+    // Keep the result below 2^31 so it is a valid Android notification id.
+    return (stableHash(eventId) % 30000000) * 64 + safeIndex + 1000;
+  }
+
+  Future<void> cancelEventReminders(String eventId) async {
+    for (final offset in DateUtilsHelper.supportedReminderOffsets) {
+      try {
+        await flutterLocalNotificationsPlugin
+            .cancel(notificationIdFor(eventId, offset));
+      } catch (e) {
+        if (kDebugMode) print('Error cancelling reminder for $eventId: $e');
+      }
+    }
+  }
+
+  /// Schedules each selected reminder offset for the next occurrence of the
+  /// event. Returns how many notifications were actually scheduled.
+  Future<int> scheduleEventReminders({
+    required String eventId,
+    required String title,
+    required DateTime eventDate,
+    RecurrenceType recurrence = RecurrenceType.yearly,
+    CalendarType calendarType = CalendarType.gregorian,
+    int? hijriMonth,
+    int? hijriDay,
+    required List<int> offsets,
+    int hour = 9,
+    int minute = 0,
+  }) async {
+    await cancelEventReminders(eventId);
+    if (title.trim().isEmpty) return 0;
+
+    final occurrence = DateUtilsHelper.nextOccurrence(
+      eventDate: eventDate,
+      recurrence: recurrence,
+      calendarType: calendarType,
+      hijriMonth: hijriMonth,
+      hijriDay: hijriDay,
+      hour: hour,
+      minute: minute,
+    );
+    if (occurrence == null) return 0;
+
+    var scheduled = 0;
+    final uniqueOffsets = offsets.where(DateUtilsHelper.supportedReminderOffsets.contains).toSet().toList()
+      ..sort();
+    for (final offset in uniqueOffsets) {
+      final reminder = occurrence.subtract(Duration(days: offset));
+      if (!reminder.isAfter(DateTime.now().add(const Duration(seconds: 5)))) {
+        // This reminder already passed for the current occurrence.
+        continue;
+      }
+      final body = offset == 0
+          ? 'Today is $title!'
+          : offset == 1
+              ? 'Tomorrow is $title!'
+              : '$title is in $offset days';
+      final ok = await scheduleNotification(
+        id: notificationIdFor(eventId, offset),
+        title: 'Event Reminder',
+        body: body,
+        scheduledDate: reminder,
+        payload: eventId,
+      );
+      if (ok) scheduled++;
+    }
+    return scheduled;
+  }
+
   Future<bool> scheduleNotification({
     required int id,
     required String title,
     required String body,
     required DateTime scheduledDate,
+    String? payload,
   }) async {
     try {
-      final now = DateTime.now();
-      DateTime finalSchedule;
-
-      if (scheduledDate.isAfter(now.add(const Duration(seconds: 2)))) {
-        finalSchedule = scheduledDate;
-      } else {
-        finalSchedule = DateTime(
-          scheduledDate.year,
-          scheduledDate.month,
-          scheduledDate.day,
-          9, 0,
-        );
-
-        if (finalSchedule.isBefore(now)) {
-          if (scheduledDate.year == now.year && scheduledDate.month == now.month && scheduledDate.day == now.day) {
-            finalSchedule = now.add(const Duration(seconds: 5));
-          } else {
-            if (kDebugMode) print('Skipping notification for past date: $finalSchedule');
-            return false;
-          }
-        }
+      if (!scheduledDate.isAfter(DateTime.now().add(const Duration(seconds: 2)))) {
+        return false;
       }
 
-      final tzScheduledTime = tz.TZDateTime.from(finalSchedule, tz.local);
-
-      // BUG FIX: check the real permission state instead of blindly firing
-      // an exact-mode schedule that silently fails when denied.
+      final tzScheduledTime = tz.TZDateTime.from(scheduledDate, tz.local);
       final canExact = await hasExactAlarmPermission();
       final scheduleMode = canExact
           ? AndroidScheduleMode.exactAllowWhileIdle
           : AndroidScheduleMode.inexactAllowWhileIdle;
-      if (!canExact && kDebugMode) {
-      //  print('Exact alarm permission not granted — scheduling "$title" inexactly (may fire up to ~15 min late)');
-      }
 
       await flutterLocalNotificationsPlugin.zonedSchedule(
         id,
@@ -131,10 +219,11 @@ class NotificationService {
         androidScheduleMode: scheduleMode,
         uiLocalNotificationDateInterpretation:
             UILocalNotificationDateInterpretation.absoluteTime,
+        payload: payload,
       );
-      
+
       if (kDebugMode) {
-        print('Scheduled notification for "$title" at $tzScheduledTime');
+        print('Scheduled notification "$title" at $tzScheduledTime');
       }
       return true;
     } catch (e) {

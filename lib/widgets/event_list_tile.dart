@@ -1,21 +1,19 @@
-import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+
 import '../utils/date_utils.dart';
 import '../utils/image_cache_service.dart';
 
 /// Calculates the appropriate text color (black or white) based on background color luminance
 Color getContrastTextColor(Color backgroundColor) {
-  // Calculate relative luminance using WCAG formula
   final double luminance = backgroundColor.computeLuminance();
-  // Use white text on dark backgrounds, black text on light backgrounds
   return luminance > 0.5 ? Colors.black : Colors.white;
 }
 
 /// Gets appropriate text color for background - handles both solid colors and images
 Color getTextColorForBackground(Color backgroundColor, {bool hasImage = false}) {
   if (hasImage) {
-    // Always use white text on images (with dark overlay)
     return Colors.white;
   }
   return getContrastTextColor(backgroundColor);
@@ -29,6 +27,7 @@ class EventListTile extends StatefulWidget {
   final Color bgColor;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
+  final VoidCallback? onToggleFavorite;
   final TextStyle Function(Map<String, dynamic>, {double defaultFontSize, Color defaultColor}) buildTextStyle;
 
   const EventListTile({
@@ -40,6 +39,7 @@ class EventListTile extends StatefulWidget {
     required this.bgColor,
     required this.onEdit,
     required this.onDelete,
+    this.onToggleFavorite,
     required this.buildTextStyle,
   });
 
@@ -75,7 +75,6 @@ class _EventListTileState extends State<EventListTile> {
     }
 
     try {
-      // Calculate version from updatedAt timestamp
       final dynamic updatedAt = widget.data['updatedAt'];
       final dynamic createdAt = widget.data['createdAt'];
       final int? version = (updatedAt is Timestamp)
@@ -107,23 +106,40 @@ class _EventListTileState extends State<EventListTile> {
   @override
   Widget build(BuildContext context) {
     final hasImage = _imageProvider != null;
-    
-    // Determine text colors based on background
+    final isFavorite = widget.data['isFavorite'] == true;
+
     final baseTextStyle = widget.buildTextStyle(
       widget.data,
       defaultFontSize: 18,
       defaultColor: getTextColorForBackground(widget.bgColor, hasImage: hasImage),
     );
     final textColor = baseTextStyle.color ?? Colors.white;
-    final secondaryTextColor = textColor.withOpacity(0.7);
-    final accentColor = textColor.withOpacity(0.9);
-    final secondaryAccentColor = textColor.withOpacity(0.8);
+    final secondaryTextColor = textColor.withOpacity(0.75);
+    final mutedTextColor = textColor.withOpacity(0.65);
+
+    final description = (widget.data['description'] as String?)?.trim() ?? '';
+    final location = (widget.data['location'] as String?)?.trim() ?? '';
+    final tags = ((widget.data['tags'] as List?) ?? const [])
+        .map((tag) => tag.toString())
+        .where((tag) => tag.isNotEmpty)
+        .toList();
+    final recurrence = RecurrenceType.fromName(widget.data['recurrence']);
+    final calendarType = CalendarType.fromName(widget.data['calendarType']);
+    final hijri = DateUtilsHelper.hijriParts(widget.date);
+
+    final nextOccurrence = DateUtilsHelper.nextOccurrence(
+      eventDate: widget.date,
+      recurrence: recurrence,
+      calendarType: calendarType,
+      hijriMonth: (widget.data['hijriMonth'] as num?)?.toInt(),
+      hijriDay: (widget.data['hijriDay'] as num?)?.toInt(),
+    );
 
     return Card(
       clipBehavior: Clip.antiAlias,
       margin: const EdgeInsets.symmetric(vertical: 6),
       child: Container(
-        height: 120,
+        constraints: const BoxConstraints(minHeight: 120),
         decoration: BoxDecoration(
           color: widget.bgColor,
           image: hasImage
@@ -148,60 +164,139 @@ class _EventListTileState extends State<EventListTile> {
                   ),
                 ),
               ),
-            ListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              title: Text(
-                widget.data['title'] ?? '',
-                style: baseTextStyle,
-              ),
-              subtitle: Column(
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 4, 10),
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    DateFormat('dd-MM-yyyy').format(widget.date),
-                    style: baseTextStyle.copyWith(fontSize: 12, color: secondaryTextColor, fontWeight: FontWeight.normal),
-                  ),
-                  if (widget.data['isCombined'] == true) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      'Since: ${DateUtilsHelper.calculateBirthInfo(widget.date)['since']}',
-                      style: baseTextStyle.copyWith(fontSize: 13, color: accentColor, fontWeight: FontWeight.normal),
-                    ),
-                    Text(
-                      'Until: ${DateUtilsHelper.calculateBirthInfo(widget.date)['until']}',
-                      style: baseTextStyle.copyWith(fontSize: 13, color: secondaryAccentColor, fontWeight: FontWeight.normal),
-                    ),
-                  ] else ...[
-                    Text(
-                      DateUtilsHelper.formatTimeDiff(widget.date),
-                      style: baseTextStyle.copyWith(
-                        fontSize: 14,
-                        color: textColor,
-                        fontWeight: FontWeight.w500,
+                  Expanded(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: widget.onEdit,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(widget.data['title'] ?? '', style: baseTextStyle),
+                            const SizedBox(height: 4),
+                            Text(
+                              '${DateFormat('dd-MM-yyyy').format(widget.date)}  ·  ${hijri.day} ${hijri.monthName} ${hijri.year} AH',
+                              style: baseTextStyle.copyWith(
+                                fontSize: 12,
+                                color: secondaryTextColor,
+                                fontWeight: FontWeight.normal,
+                              ),
+                            ),
+                            if (description.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                description,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: baseTextStyle.copyWith(
+                                  fontSize: 13,
+                                  color: secondaryTextColor,
+                                  fontWeight: FontWeight.normal,
+                                ),
+                              ),
+                            ],
+                            if (tags.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                tags.map((tag) => '#$tag').join('  '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: baseTextStyle.copyWith(
+                                  fontSize: 12,
+                                  color: mutedTextColor,
+                                  fontWeight: FontWeight.normal,
+                                ),
+                              ),
+                            ],
+                            if (location.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Row(
+                                children: [
+                                  Icon(Icons.place_outlined, size: 13, color: mutedTextColor),
+                                  const SizedBox(width: 3),
+                                  Expanded(
+                                    child: Text(
+                                      location,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: baseTextStyle.copyWith(
+                                        fontSize: 12,
+                                        color: mutedTextColor,
+                                        fontWeight: FontWeight.normal,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                            const SizedBox(height: 6),
+                            Text(
+                              _scheduleSummary(recurrence, nextOccurrence),
+                              style: baseTextStyle.copyWith(
+                                fontSize: 13,
+                                color: textColor,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ],
+                  ),
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (widget.onToggleFavorite != null)
+                        IconButton(
+                          tooltip: isFavorite ? 'Remove favorite' : 'Favorite',
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(
+                            isFavorite ? Icons.star : Icons.star_border,
+                            color: isFavorite ? Colors.amber : textColor,
+                          ),
+                          onPressed: widget.onToggleFavorite,
+                        ),
+                      PopupMenuButton<String>(
+                        icon: Icon(Icons.more_vert, color: textColor),
+                        itemBuilder: (c) => [
+                          const PopupMenuItem(value: 'edit', child: Text('Edit')),
+                          const PopupMenuItem(value: 'del', child: Text('Delete')),
+                        ],
+                        onSelected: (value) {
+                          if (value == 'edit') {
+                            widget.onEdit();
+                          } else if (value == 'del') {
+                            widget.onDelete();
+                          }
+                        },
+                      ),
+                    ],
+                  ),
                 ],
               ),
-              trailing: PopupMenuButton(
-                icon: Icon(Icons.more_vert, color: textColor),
-                itemBuilder: (c) => [
-                  const PopupMenuItem(value: 'edit', child: Text('Edit')),
-                  const PopupMenuItem(value: 'del', child: Text('Delete')),
-                ],
-                onSelected: (v) {
-                  if (v == 'edit') {
-                    widget.onEdit();
-                  } else if (v == 'del') {
-                    widget.onDelete();
-                  }
-                },
-              ),
-              onTap: widget.onEdit,
             ),
           ],
         ),
       ),
     );
+  }
+
+  String _scheduleSummary(RecurrenceType recurrence, DateTime? next) {
+    if (widget.data['isCombined'] == true && recurrence == RecurrenceType.yearly) {
+      final info = DateUtilsHelper.calculateBirthInfo(widget.date);
+      return 'Since ${info['since']}  ·  In ${info['until']}';
+    }
+    if (recurrence == RecurrenceType.none) {
+      return DateUtilsHelper.formatTimeDiff(widget.date);
+    }
+    final nextText = next == null ? 'No upcoming date' : 'Next ${DateFormat('dd MMM yyyy').format(next)}';
+    return '${recurrence.label}  ·  $nextText';
   }
 }
