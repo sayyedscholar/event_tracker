@@ -64,3 +64,7 @@ nul
 
 # Local tooling
 .nezha/
+
+# Firebase CLI local files
+firebase-debug.log
+.firebase/
