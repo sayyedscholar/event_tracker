@@ -24,6 +24,7 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   bool _busy = false;
+  bool _notificationsEnabled = true;
   late ThemeMode _themeMode;
   final LocalAuthentication _localAuth = LocalAuthentication();
   late Future<bool> _authSupported;
@@ -33,6 +34,23 @@ class _SettingsPageState extends State<SettingsPage> {
     super.initState();
     _themeMode = widget.themeMode;
     _authSupported = _localAuth.isDeviceSupported();
+    _refreshNotifications();
+  }
+
+  Future<void> _refreshNotifications() async {
+    final enabled = await NotificationService().areNotificationsEnabled();
+    if (mounted) setState(() => _notificationsEnabled = enabled);
+  }
+
+  Future<void> _enableNotifications() async {
+    final service = NotificationService();
+    await service.requestPermissions();
+    final enabled = await service.areNotificationsEnabled();
+    if (!mounted) return;
+    setState(() => _notificationsEnabled = enabled);
+    if (!enabled) {
+      await service.openNotificationSettings();
+    }
   }
 
   CollectionReference<Map<String, dynamic>>? get _events {
@@ -115,6 +133,13 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _testNotification() async {
+    if (!await NotificationService().areNotificationsEnabled()) {
+      await _enableNotifications();
+      if (!_notificationsEnabled) {
+        _message('Notifications are blocked. Allow them in the system settings first.');
+        return;
+      }
+    }
     final ok = await NotificationService().scheduleNotification(
       id: 999,
       title: 'Event Tracker',
@@ -263,6 +288,25 @@ class _SettingsPageState extends State<SettingsPage> {
             subtitle: const Text('Sends a notification after 5 seconds'),
             onTap: _busy ? null : _testNotification,
           ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(
+              _notificationsEnabled
+                  ? Icons.notifications_none
+                  : Icons.notifications_off_outlined,
+              color: _notificationsEnabled ? null : Colors.red,
+            ),
+            title: const Text('Notification permission'),
+            subtitle: Text(
+              _notificationsEnabled
+                  ? 'Allowed — reminders can reach you'
+                  : 'Blocked — tap to allow reminders',
+            ),
+            trailing: _notificationsEnabled
+                ? const Icon(Icons.check_circle_outline, color: Colors.green)
+                : const Icon(Icons.chevron_right),
+            onTap: _notificationsEnabled ? null : _enableNotifications,
+          ),
           const _SectionHeader('Backup & calendar'),
           ListTile(
             contentPadding: EdgeInsets.zero,
@@ -319,7 +363,7 @@ class _SettingsPageState extends State<SettingsPage> {
           const ListTile(
             contentPadding: EdgeInsets.zero,
             title: Text('Event Tracker'),
-            subtitle: Text('Version 1.1.0 (build 3)'),
+            subtitle: Text('Version 1.1.1 (build 4)'),
           ),
           if (_busy) const Padding(
             padding: EdgeInsets.symmetric(vertical: 16),

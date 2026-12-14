@@ -1,3 +1,4 @@
+import 'package:app_settings/app_settings.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest.dart' as tz;
@@ -71,18 +72,52 @@ class NotificationService {
     onNotificationTap?.call(payload);
   }
 
-  Future<void> requestPermissions() async {
+  Future<bool> requestPermissions() async {
     final AndroidFlutterLocalNotificationsPlugin? androidImplementation =
         flutterLocalNotificationsPlugin.resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin>();
 
-    if (androidImplementation != null) {
-      await androidImplementation.requestNotificationsPermission();
-      try {
-        await androidImplementation.requestExactAlarmsPermission();
-      } catch (e) {
-        if (kDebugMode) print('Error requesting exact alarm permission: $e');
-      }
+    if (androidImplementation == null) return true;
+
+    var granted = false;
+    try {
+      // Android 13+ shows the system dialog; on older versions this returns
+      // true immediately because notifications are allowed by default.
+      granted = await androidImplementation.requestNotificationsPermission() ?? true;
+    } catch (e) {
+      if (kDebugMode) print('Error requesting notification permission: $e');
+    }
+    try {
+      await androidImplementation.requestExactAlarmsPermission();
+    } catch (e) {
+      if (kDebugMode) print('Error requesting exact alarm permission: $e');
+    }
+    return granted;
+  }
+
+  /// Whether the OS currently lets the app post notifications. Android 13+
+  /// can revoke this even after installation, and the user may have turned the
+  /// channel off in system settings.
+  Future<bool> areNotificationsEnabled() async {
+    final AndroidFlutterLocalNotificationsPlugin? androidImplementation =
+        flutterLocalNotificationsPlugin.resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>();
+    if (androidImplementation == null) return true;
+    try {
+      return await androidImplementation.areNotificationsEnabled() ?? true;
+    } catch (e) {
+      if (kDebugMode) print('Error checking notification permission: $e');
+      return true;
+    }
+  }
+
+  /// Opens the Android notification settings for this app. Used when the
+  /// permission was denied permanently, so no system dialog can appear again.
+  Future<void> openNotificationSettings() async {
+    try {
+      await AppSettings.openAppSettings(type: AppSettingsType.notification);
+    } catch (e) {
+      if (kDebugMode) print('Error opening notification settings: $e');
     }
   }
 

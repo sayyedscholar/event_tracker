@@ -79,6 +79,44 @@ void main() {
     test('hijri formatting includes the AH suffix', () {
       expect(DateUtilsHelper.formatHijri(DateTime(2026, 12, 11)), endsWith('AH'));
     });
+
+    test('date-only next occurrence keeps today as upcoming after 9 AM', () {
+      final from = DateTime(2026, 12, 14, 15); // afternoon
+      final result = DateUtilsHelper.nextOccurrence(
+        eventDate: DateTime(1990, 12, 14),
+        recurrence: RecurrenceType.yearly,
+        from: from,
+        dateOnly: true,
+      );
+      expect(result, isNotNull);
+      expect(result!.year, 2026);
+      expect(result.month, 12);
+      expect(result.day, 14);
+    });
+
+    test('date-only next occurrence keeps today for weekly events', () {
+      final from = DateTime(2026, 12, 14, 20); // Monday evening
+      final result = DateUtilsHelper.nextOccurrence(
+        eventDate: DateTime(2026, 12, 14),
+        recurrence: RecurrenceType.weekly,
+        from: from,
+        dateOnly: true,
+      );
+      expect(result, isNotNull);
+      expect(result!.weekday, DateTime.monday);
+      expect(result.day, 14);
+    });
+
+    test('one-time event earlier today is still upcoming with dateOnly', () {
+      final result = DateUtilsHelper.nextOccurrence(
+        eventDate: DateTime(2026, 12, 14, 8),
+        recurrence: RecurrenceType.none,
+        from: DateTime(2026, 12, 14, 18),
+        dateOnly: true,
+      );
+      expect(result, isNotNull);
+      expect(result!.day, 14);
+    });
   });
 
   group('notification ids', () {

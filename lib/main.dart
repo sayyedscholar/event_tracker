@@ -87,21 +87,28 @@ void callbackDispatcher() {
 
         // Reminders are recalculated on every run, so after an alarm fires the
         // next occurrence (next year / month / week) is queued automatically.
-        await notificationService.scheduleEventReminders(
-          eventId: doc.id,
-          title: data['title'] as String? ?? 'Event',
-          eventDate: date,
-          recurrence: RecurrenceType.fromName(data['recurrence']),
-          calendarType: CalendarType.fromName(data['calendarType']),
-          hijriMonth: (data['hijriMonth'] as num?)?.toInt(),
-          hijriDay: (data['hijriDay'] as num?)?.toInt(),
-          offsets: ((data['reminderOffsets'] as List?) ?? const [0])
-              .whereType<num>()
-              .map((e) => e.toInt())
-              .toList(),
-          hour: (data['reminderHour'] as num?)?.toInt() ?? 9,
-          minute: (data['reminderMinute'] as num?)?.toInt() ?? 0,
-        );
+        // Events created before v1.1.0 have no reminderEnabled field and keep
+        // their previous behaviour (remind on the day); only an explicit false
+        // turns reminders off.
+        if (data['reminderEnabled'] == false) {
+          await notificationService.cancelEventReminders(doc.id);
+        } else {
+          await notificationService.scheduleEventReminders(
+            eventId: doc.id,
+            title: data['title'] as String? ?? 'Event',
+            eventDate: date,
+            recurrence: RecurrenceType.fromName(data['recurrence']),
+            calendarType: CalendarType.fromName(data['calendarType']),
+            hijriMonth: (data['hijriMonth'] as num?)?.toInt(),
+            hijriDay: (data['hijriDay'] as num?)?.toInt(),
+            offsets: ((data['reminderOffsets'] as List?) ?? const [0])
+                .whereType<num>()
+                .map((e) => e.toInt())
+                .toList(),
+            hour: (data['reminderHour'] as num?)?.toInt() ?? 9,
+            minute: (data['reminderMinute'] as num?)?.toInt() ?? 0,
+          );
+        }
       }
 
       // Keep the default (latest) widget current too, so its countdown text
@@ -136,7 +143,9 @@ void main() async {
 
   final notificationService = NotificationService();
   await notificationService.init();
-  await notificationService.requestPermissions();
+  // The permission dialog is requested from the home screen after the first
+  // frame; asking here (before any UI exists) is silently ignored on some
+  // Android 13+ devices, which is why no prompt was shown.
 
   await Workmanager().initialize(callbackDispatcher, isInDebugMode: false);
   await Workmanager().registerPeriodicTask(
@@ -331,7 +340,7 @@ class EventTrackerHome extends StatefulWidget {
   State<EventTrackerHome> createState() => _EventTrackerHomeState();
 }
 
-class _EventTrackerHomeState extends State<EventTrackerHome> {
+class _EventTrackerHomeState extends State<EventTrackerHome> with WidgetsBindingObserver {
   SortOption _currentSort = SortOption.dateNewest;
   EventFilter _filter = EventFilter.all;
   final TextEditingController _searchController = TextEditingController();
@@ -342,9 +351,13 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
   late Stream<QuerySnapshot> _eventsStream;
   String? _globalBackgroundImageUrl;
 
+  bool _notificationsEnabled = true;
+  bool _permissionRequestInFlight = false;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     HomeWidget.setAppGroupId('group.event_tracker');
     _setupEventSync();
 
@@ -354,10 +367,65 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
         .doc(userId)
         .collection('events')
         .snapshots();
+
+    // Ask once the first frame is on screen: Android 13+ drops permission
+    // dialogs that are requested while the activity is still starting.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _refreshNotificationStatus(requestIfNeeded: true);
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshNotificationStatus();
+    }
+  }
+
+  Future<void> _refreshNotificationStatus({bool requestIfNeeded = false}) async {
+    final service = NotificationService();
+    var enabled = await service.areNotificationsEnabled();
+
+    if (!enabled && requestIfNeeded && !_permissionRequestInFlight) {
+      final prefs = await SharedPreferences.getInstance();
+      final askedBefore = prefs.getBool('notification_permission_asked') ?? false;
+      if (!askedBefore) {
+        await prefs.setBool('notification_permission_asked', true);
+        _permissionRequestInFlight = true;
+        try {
+          await service.requestPermissions();
+        } finally {
+          _permissionRequestInFlight = false;
+        }
+        enabled = await service.areNotificationsEnabled();
+      }
+    }
+
+    if (mounted && enabled != _notificationsEnabled) {
+      setState(() => _notificationsEnabled = enabled);
+    }
+  }
+
+  Future<void> _enableNotifications() async {
+    final service = NotificationService();
+    _permissionRequestInFlight = true;
+    try {
+      await service.requestPermissions();
+    } finally {
+      _permissionRequestInFlight = false;
+    }
+    final enabled = await service.areNotificationsEnabled();
+    if (!mounted) return;
+    setState(() => _notificationsEnabled = enabled);
+    if (!enabled) {
+      // Denied permanently: only the system settings can re-enable it.
+      await service.openNotificationSettings();
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _eventsSubscription?.cancel();
     _searchController.dispose();
     super.dispose();
@@ -669,8 +737,44 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
     return DateTime.tryParse((data['date'] ?? '').toString()) ?? DateTime(1970);
   }
 
+  /// Next occurrence used for ordering the Upcoming list. Uses date-only
+  /// comparison so an event that is today still counts as upcoming.
+  DateTime? _nextDateOf(QueryDocumentSnapshot doc) {
+    final data = doc.data() as Map<String, dynamic>;
+    final date = DateTime.tryParse(data['date']?.toString() ?? '');
+    if (date == null) return null;
+    return DateUtilsHelper.nextOccurrence(
+      eventDate: date,
+      recurrence: RecurrenceType.fromName(data['recurrence']),
+      calendarType: CalendarType.fromName(data['calendarType']),
+      hijriMonth: (data['hijriMonth'] as num?)?.toInt(),
+      hijriDay: (data['hijriDay'] as num?)?.toInt(),
+      dateOnly: true,
+    );
+  }
+
   List<QueryDocumentSnapshot> _sortEvents(List<QueryDocumentSnapshot> events) {
     final sortedEvents = List<QueryDocumentSnapshot>.from(events);
+
+    // "Upcoming" means nearest date first, regardless of the sort menu.
+    if (_filter == EventFilter.upcoming) {
+      sortedEvents.sort((a, b) {
+        final nextA = _nextDateOf(a);
+        final nextB = _nextDateOf(b);
+        if (nextA == null && nextB == null) return 0;
+        if (nextA == null) return 1;
+        if (nextB == null) return -1;
+        return nextA.compareTo(nextB);
+      });
+      return sortedEvents;
+    }
+
+    // "Past" is usually most-recent-first, matching the default date order.
+    if (_filter == EventFilter.past) {
+      sortedEvents.sort((a, b) => _dateOf(b).compareTo(_dateOf(a)));
+      return sortedEvents;
+    }
+
     switch (_currentSort) {
       case SortOption.dateNewest:
         sortedEvents.sort((a, b) => _dateOf(b).compareTo(_dateOf(a)));
@@ -706,6 +810,7 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
           calendarType: CalendarType.fromName(data['calendarType']),
           hijriMonth: (data['hijriMonth'] as num?)?.toInt(),
           hijriDay: (data['hijriDay'] as num?)?.toInt(),
+          dateOnly: true,
         );
         final isUpcoming = next != null;
         if (_filter == EventFilter.upcoming && !isUpcoming) return false;
@@ -778,6 +883,38 @@ class _EventTrackerHomeState extends State<EventTrackerHome> {
         children: [
           Column(
             children: [
+              if (!_notificationsEnabled)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                  child: Material(
+                    color: Theme.of(context).colorScheme.errorContainer,
+                    borderRadius: BorderRadius.circular(14),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.notifications_off_outlined,
+                            color: Theme.of(context).colorScheme.onErrorContainer,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Notifications are off, so reminders will not appear.',
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.onErrorContainer,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _enableNotifications,
+                            child: const Text('Allow'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
                 child: TextField(

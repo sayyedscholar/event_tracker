@@ -182,21 +182,23 @@ class ExportService {
       await docRef.set(data);
       imported++;
 
-      await NotificationService().scheduleEventReminders(
-        eventId: docRef.id,
-        title: title,
-        eventDate: date,
-        recurrence: RecurrenceType.fromName(data['recurrence']),
-        calendarType: CalendarType.fromName(data['calendarType']),
-        hijriMonth: (data['hijriMonth'] as num?)?.toInt(),
-        hijriDay: (data['hijriDay'] as num?)?.toInt(),
-        offsets: ((data['reminderOffsets'] as List?) ?? const [0])
-            .whereType<num>()
-            .map((e) => e.toInt())
-            .toList(),
-        hour: (data['reminderHour'] as num?)?.toInt() ?? 9,
-        minute: (data['reminderMinute'] as num?)?.toInt() ?? 0,
-      );
+      if (data['reminderEnabled'] != false) {
+        await NotificationService().scheduleEventReminders(
+          eventId: docRef.id,
+          title: title,
+          eventDate: date,
+          recurrence: RecurrenceType.fromName(data['recurrence']),
+          calendarType: CalendarType.fromName(data['calendarType']),
+          hijriMonth: (data['hijriMonth'] as num?)?.toInt(),
+          hijriDay: (data['hijriDay'] as num?)?.toInt(),
+          offsets: ((data['reminderOffsets'] as List?) ?? const [0])
+              .whereType<num>()
+              .map((e) => e.toInt())
+              .toList(),
+          hour: (data['reminderHour'] as num?)?.toInt() ?? 9,
+          minute: (data['reminderMinute'] as num?)?.toInt() ?? 0,
+        );
+      }
     }
     return imported;
   }

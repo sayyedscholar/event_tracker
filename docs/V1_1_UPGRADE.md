@@ -1,3 +1,27 @@
+# v1.1.1 — notification and Upcoming fixes
+
+- **Notification permission prompt now actually appears.** The dialog used to be
+  requested before the first Flutter frame, which Android 13+ silently drops.
+  It is now requested once the home screen is drawn (and again when you save an
+  event with reminders on, or tap “Allow” / “Test notification”).
+- A red banner on the home screen appears whenever notifications are blocked,
+  with an **Allow** button. If Android has permanently denied the permission, the
+  app opens the system notification settings for Event Tracker.
+- Settings → Reminders now shows the live permission state, and the test
+  notification explains when it cannot be delivered.
+- **Upcoming filter orders by the nearest next occurrence** (today included,
+  even after 9 AM) instead of the original event date, so the closest date is
+  always first. Past is ordered most-recent-first.
+- Reminders are now skipped for events whose reminder switch is **off**, both
+  after an edit and when the background task recalculates alerts. Previously
+  the 3-hourly task re-armed a reminder for every event, so turning reminders
+  off only lasted until the next refresh.
+- Importing a backup no longer schedules reminders for events that had them off.
+- Previously scheduled alerts for an event that gets disabled are cancelled on
+  the next background run.
+- Events created before v1.1.0 (no `reminderEnabled` field) keep the old
+  behaviour and still remind on the day at 09:00.
+
 # v1.1.0 changes and one-time setup
 
 ## What's new

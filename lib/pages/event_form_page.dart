@@ -318,27 +318,34 @@ class _EventFormPageState extends State<EventFormPage> {
         debugPrint('Firestore write failed (will retry when online): $e');
       });
 
-      final scheduledCount = _remindersEnabled
-          ? await NotificationService().scheduleEventReminders(
-              eventId: docRef.id,
-              title: _titleController.text,
-              eventDate: _selectedDate,
-              recurrence: _recurrence,
-              calendarType: _calendarType,
-              hijriMonth: _calendarType == CalendarType.hijri
-                  ? DateUtilsHelper.hijriParts(_selectedDate).month
-                  : null,
-              hijriDay: _calendarType == CalendarType.hijri
-                  ? DateUtilsHelper.hijriParts(_selectedDate).day
-                  : null,
-              offsets: _reminderOffsets.toList(),
-              hour: _reminderTime.hour,
-              minute: _reminderTime.minute,
-            )
-          : await () async {
-              await NotificationService().cancelEventReminders(docRef.id);
-              return 0;
-            }();
+      int scheduledCount;
+      if (_remindersEnabled) {
+        final notificationService = NotificationService();
+        // The user just asked for reminders, so this is a natural moment to
+        // request the Android 13+ notification permission.
+        if (!await notificationService.areNotificationsEnabled()) {
+          await notificationService.requestPermissions();
+        }
+        scheduledCount = await notificationService.scheduleEventReminders(
+          eventId: docRef.id,
+          title: _titleController.text,
+          eventDate: _selectedDate,
+          recurrence: _recurrence,
+          calendarType: _calendarType,
+          hijriMonth: _calendarType == CalendarType.hijri
+              ? DateUtilsHelper.hijriParts(_selectedDate).month
+              : null,
+          hijriDay: _calendarType == CalendarType.hijri
+              ? DateUtilsHelper.hijriParts(_selectedDate).day
+              : null,
+          offsets: _reminderOffsets.toList(),
+          hour: _reminderTime.hour,
+          minute: _reminderTime.minute,
+        );
+      } else {
+        await NotificationService().cancelEventReminders(docRef.id);
+        scheduledCount = 0;
+      }
 
       if (_remindersEnabled && scheduledCount == 0 && mounted) {
         final occurrence = DateUtilsHelper.nextOccurrence(

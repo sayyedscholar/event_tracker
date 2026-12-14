@@ -145,26 +145,31 @@ class DateUtilsHelper {
     int hour = 9,
     int minute = 0,
     DateTime? from,
+    bool dateOnly = false,
   }) {
     final now = from ?? DateTime.now();
+    // For filtering/grouping, "today" still counts as upcoming even after the
+    // event's 9:00 time has passed.
+    final reference =
+        dateOnly ? DateTime(now.year, now.month, now.day) : now;
 
     switch (recurrence) {
       case RecurrenceType.none:
         final candidate = _at(eventDate, hour, minute);
-        return candidate.isBefore(now) ? null : candidate;
+        return candidate.isBefore(reference) ? null : candidate;
 
       case RecurrenceType.weekly:
         var candidate = _at(now, hour, minute).add(
           Duration(days: (eventDate.weekday - now.weekday + 7) % 7),
         );
-        if (candidate.isBefore(now)) {
+        if (candidate.isBefore(reference)) {
           candidate = candidate.add(const Duration(days: 7));
         }
         return candidate;
 
       case RecurrenceType.monthly:
         var candidate = _clampedDate(now.year, now.month, eventDate.day, hour, minute);
-        if (candidate.isBefore(now)) {
+        if (candidate.isBefore(reference)) {
           final following = DateTime(now.year, now.month + 1);
           candidate = _clampedDate(
             following.year,
@@ -184,7 +189,7 @@ class DateUtilsHelper {
           final currentHijriYear = HijriCalendar.fromDate(now).hYear;
           for (var year = currentHijriYear; year <= currentHijriYear + 2; year++) {
             final gregorian = hijriToDate(year, month, day, hour: hour, minute: minute);
-            if (gregorian != null && !gregorian.isBefore(now)) {
+            if (gregorian != null && !gregorian.isBefore(reference)) {
               return gregorian;
             }
           }
@@ -192,7 +197,7 @@ class DateUtilsHelper {
         } else {
           var candidate =
               _at(DateTime(now.year, eventDate.month, eventDate.day), hour, minute);
-          if (candidate.isBefore(now)) {
+          if (candidate.isBefore(reference)) {
             candidate = _at(
               DateTime(now.year + 1, eventDate.month, eventDate.day),
               hour,
