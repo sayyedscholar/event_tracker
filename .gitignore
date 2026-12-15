@@ -68,3 +68,6 @@ nul
 # Firebase CLI local files
 firebase-debug.log
 .firebase/
+
+# npm lockfile created by local firebase-tools install
+package-lock.json
