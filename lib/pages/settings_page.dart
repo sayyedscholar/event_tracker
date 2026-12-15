@@ -25,6 +25,7 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   bool _busy = false;
   bool _notificationsEnabled = true;
+  bool _exactAlarmsAllowed = true;
   late ThemeMode _themeMode;
   final LocalAuthentication _localAuth = LocalAuthentication();
   late Future<bool> _authSupported;
@@ -38,8 +39,15 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _refreshNotifications() async {
-    final enabled = await NotificationService().areNotificationsEnabled();
-    if (mounted) setState(() => _notificationsEnabled = enabled);
+    final service = NotificationService();
+    final enabled = await service.areNotificationsEnabled();
+    final exact = await service.hasExactAlarmPermission();
+    if (mounted) {
+      setState(() {
+        _notificationsEnabled = enabled;
+        _exactAlarmsAllowed = exact;
+      });
+    }
   }
 
   Future<void> _enableNotifications() async {
@@ -51,6 +59,15 @@ class _SettingsPageState extends State<SettingsPage> {
     if (!enabled) {
       await service.openNotificationSettings();
     }
+  }
+
+  Future<void> _enableExactAlarms() async {
+    final allowed = await NotificationService().requestExactAlarmPermission();
+    if (!mounted) return;
+    setState(() => _exactAlarmsAllowed = allowed);
+    _message(allowed
+        ? 'Exact alarms allowed — reminders will fire on time'
+        : 'Exact alarms are still off. You can enable them in system settings.');
   }
 
   CollectionReference<Map<String, dynamic>>? get _events {
@@ -135,18 +152,38 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _testNotification() async {
     if (!await NotificationService().areNotificationsEnabled()) {
       await _enableNotifications();
-      if (!_notificationsEnabled) {
+      if (!mounted || !_notificationsEnabled) {
+        _message('Notifications are blocked. Allow them in the system settings first.');
+        return;
+      }
+    }
+    try {
+      // Posted immediately on the real reminder channel, so it cannot be
+      // delayed by Doze or exact-alarm settings.
+      await NotificationService().showTestNotification();
+      _message('Test notification sent');
+    } catch (e) {
+      _message('Could not show notification: $e');
+    }
+  }
+
+  Future<void> _testScheduledNotification() async {
+    if (!await NotificationService().areNotificationsEnabled()) {
+      await _enableNotifications();
+      if (!mounted || !_notificationsEnabled) {
         _message('Notifications are blocked. Allow them in the system settings first.');
         return;
       }
     }
     final ok = await NotificationService().scheduleNotification(
-      id: 999,
+      id: 998,
       title: 'Event Tracker',
-      body: 'Notifications are working! 🎉',
-      scheduledDate: DateTime.now().add(const Duration(seconds: 5)),
+      body: 'Scheduled reminders are working!',
+      scheduledDate: DateTime.now().add(const Duration(seconds: 10)),
     );
-    _message(ok ? 'Test notification scheduled for 5 seconds' : 'Could not schedule the test notification');
+    _message(ok
+        ? 'Scheduled test reminder for 10 seconds from now'
+        : 'Could not schedule the test reminder — check exact alarms below');
   }
 
   Future<void> _deleteAccount() async {
@@ -285,8 +322,15 @@ class _SettingsPageState extends State<SettingsPage> {
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.notifications_active_outlined),
             title: const Text('Test notification'),
-            subtitle: const Text('Sends a notification after 5 seconds'),
+            subtitle: const Text('Shows a notification right away'),
             onTap: _busy ? null : _testNotification,
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.schedule_send_outlined),
+            title: const Text('Test scheduled reminder'),
+            subtitle: const Text('Fires 10 seconds from now, like a real event reminder'),
+            onTap: _busy ? null : _testScheduledNotification,
           ),
           ListTile(
             contentPadding: EdgeInsets.zero,
@@ -306,6 +350,23 @@ class _SettingsPageState extends State<SettingsPage> {
                 ? const Icon(Icons.check_circle_outline, color: Colors.green)
                 : const Icon(Icons.chevron_right),
             onTap: _notificationsEnabled ? null : _enableNotifications,
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(
+              _exactAlarmsAllowed ? Icons.alarm_on : Icons.alarm_off,
+              color: _exactAlarmsAllowed ? null : Colors.orange,
+            ),
+            title: const Text('Exact alarms'),
+            subtitle: Text(
+              _exactAlarmsAllowed
+                  ? 'Allowed — reminders fire on time'
+                  : 'Not allowed — reminders may be delayed. Tap to allow.',
+            ),
+            trailing: _exactAlarmsAllowed
+                ? const Icon(Icons.check_circle_outline, color: Colors.green)
+                : const Icon(Icons.chevron_right),
+            onTap: _exactAlarmsAllowed ? null : _enableExactAlarms,
           ),
           const _SectionHeader('Backup & calendar'),
           ListTile(
@@ -363,7 +424,7 @@ class _SettingsPageState extends State<SettingsPage> {
           const ListTile(
             contentPadding: EdgeInsets.zero,
             title: Text('Event Tracker'),
-            subtitle: Text('Version 1.1.1 (build 4)'),
+            subtitle: Text('Version 1.1.2 (build 5)'),
           ),
           if (_busy) const Padding(
             padding: EdgeInsets.symmetric(vertical: 16),

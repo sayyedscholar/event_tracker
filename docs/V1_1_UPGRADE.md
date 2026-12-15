@@ -1,3 +1,17 @@
+# v1.1.2 — test notifications made reliable
+
+- **“Test notification” now posts immediately** on the real reminder channel using
+  `show()` instead of scheduling 5 seconds ahead. Scheduling could be deferred
+  by Doze / inexact-alarm rules, which made the test look broken even when
+  reminders were configured correctly. Failures now show the actual error text.
+- Added **“Test scheduled reminder”** (fires 10 seconds from now) to verify the
+  scheduling path separately.
+- Settings → Reminders now shows **Exact alarms** status. If Android blocks
+  exact alarms (“Alarms & reminders”), a tap opens the system switch; reminders
+  still fire with an inexact fallback if you leave it off.
+- Removed the surprise jump to the Alarms & reminders settings screen when
+  allowing notifications; the notification dialog is now the only prompt.
+
 # v1.1.1 — notification and Upcoming fixes
 
 - **Notification permission prompt now actually appears.** The dialog used to be

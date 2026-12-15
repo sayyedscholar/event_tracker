@@ -87,13 +87,50 @@ class NotificationService {
     } catch (e) {
       if (kDebugMode) print('Error requesting notification permission: $e');
     }
-    try {
-      await androidImplementation.requestExactAlarmsPermission();
-    } catch (e) {
-      if (kDebugMode) print('Error requesting exact alarm permission: $e');
-    }
     return granted;
   }
+
+  /// Opens the "Alarms & reminders" screen so exact alarms can be enabled.
+  Future<bool> requestExactAlarmPermission() async {
+    final AndroidFlutterLocalNotificationsPlugin? androidImplementation =
+        flutterLocalNotificationsPlugin.resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>();
+    if (androidImplementation == null) return true;
+    try {
+      if (await androidImplementation.canScheduleExactNotifications() ?? false) {
+        return true;
+      }
+      await androidImplementation.requestExactAlarmsPermission();
+      return await androidImplementation.canScheduleExactNotifications() ?? false;
+    } catch (e) {
+      if (kDebugMode) print('Error requesting exact alarm permission: $e');
+      return false;
+    }
+  }
+
+  /// Immediately posts a notification on the same channel real reminders use.
+  /// Unlike scheduling a few seconds ahead, this cannot be delayed by
+  /// exact-alarm / Doze restrictions, so it reliably tests permission and
+  /// channel setup. Throws on failure so the UI can show the real reason.
+  Future<void> showTestNotification() async {
+    await flutterLocalNotificationsPlugin.show(
+      999,
+      'Event Tracker',
+      'Notifications are working! 🎉',
+      _notificationDetails,
+    );
+  }
+
+  static const NotificationDetails _notificationDetails = NotificationDetails(
+    android: AndroidNotificationDetails(
+      'event_reminders',
+      'Event Reminders',
+      channelDescription: 'Notifications for upcoming events',
+      importance: Importance.max,
+      priority: Priority.high,
+      showWhen: true,
+    ),
+  );
 
   /// Whether the OS currently lets the app post notifications. Android 13+
   /// can revoke this even after installation, and the user may have turned the
@@ -241,16 +278,7 @@ class NotificationService {
         title,
         body,
         tzScheduledTime,
-        const NotificationDetails(
-          android: AndroidNotificationDetails(
-            'event_reminders',
-            'Event Reminders',
-            channelDescription: 'Notifications for upcoming events',
-            importance: Importance.max,
-            priority: Priority.high,
-            showWhen: true,
-          ),
-        ),
+        _notificationDetails,
         androidScheduleMode: scheduleMode,
         uiLocalNotificationDateInterpretation:
             UILocalNotificationDateInterpretation.absoluteTime,
